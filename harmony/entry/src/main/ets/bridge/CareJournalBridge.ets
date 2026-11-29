@@ -7,12 +7,15 @@ import { EntityStore } from '../services/EntityStore';
 import { AssetStore } from '../services/AssetStore';
 import { postJson } from '../services/NativeHttp';
 import { LanSyncService } from '../services/LanSyncService';
+import { CloudCredentials } from '../services/CloudCredentials';
+import { cloudRequest as requestCloud } from '../services/CloudRequest';
 
 export class CareJournalBridge {
   private context: common.UIAbilityContext;
   private readonly entities: EntityStore;
   private readonly assets: AssetStore;
   private readonly lan: LanSyncService;
+  private readonly cloudCredentials: CloudCredentials;
   private eventSink: (detail: object) => void = () => {};
   private appReadySink: () => void = () => {};
 
@@ -21,6 +24,7 @@ export class CareJournalBridge {
     this.entities = new EntityStore(context);
     this.assets = new AssetStore(context);
     this.lan = new LanSyncService(context, (detail) => this.eventSink(detail));
+    this.cloudCredentials = new CloudCredentials(context);
   }
 
   setEventSink(sink: (detail: object) => void): void {
@@ -91,11 +95,12 @@ export class CareJournalBridge {
   async pickFiles(serializedMimeTypes: string): Promise<string> {
     const mimeTypes = JSON.parse(serializedMimeTypes) as string[];
     const viewPicker = new picker.DocumentViewPicker(this.context);
+    const suffixes = ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'];
+    if (mimeTypes.includes('application/pdf')) suffixes.push('.pdf');
+    if (mimeTypes.includes('application/dicom')) suffixes.push('.dcm', '.dicom');
     const uris = await viewPicker.select({
       maxSelectNumber: 100,
-      fileSuffixFilters: mimeTypes.includes('application/pdf')
-        ? ['图片与 PDF|.jpg,.jpeg,.png,.webp,.heic,.heif,.pdf']
-        : ['图片|.jpg,.jpeg,.png,.webp,.heic,.heif']
+      fileSuffixFilters: [`素材|${suffixes.join(',')}`]
     });
     return JSON.stringify(uris);
   }
@@ -122,6 +127,23 @@ export class CareJournalBridge {
     readTimeout: number
   ): Promise<string> {
     return postJson(url, headers, body, connectTimeout, readTimeout);
+  }
+
+  cloudCredentialsGet(): Promise<string> {
+    return this.cloudCredentials.get();
+  }
+
+  cloudCredentialsSet(value: string): Promise<void> {
+    return this.cloudCredentials.set(value);
+  }
+
+  cloudCredentialsRemove(): Promise<void> {
+    return this.cloudCredentials.remove();
+  }
+
+  cloudRequest(method: string, url: string, headers: string, bodyBase64: string,
+    readTimeout: number): Promise<string> {
+    return requestCloud(method, url, headers, bodyBase64, readTimeout);
   }
 
   lanStart(alias: string, publicKey: string): Promise<string> {

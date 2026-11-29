@@ -158,6 +158,20 @@ export async function preparePdf(file: File): Promise<StoredImage> {
   }
 }
 
+export async function prepareDicom(file: File): Promise<StoredImage> {
+  if (!file.type.includes('dicom') && !/\.(?:dcm|dicom)$/i.test(file.name)) {
+    throw new Error('所选文件不是 DICOM 影像')
+  }
+  const dataUrl = await readFile(file)
+  return {
+    id: newId(),
+    name: file.name,
+    mimeType: 'application/dicom',
+    dataUrl,
+    sha256: await dataUrlSha256(dataUrl),
+  }
+}
+
 export function storedImageIdentity(image: StoredImage) {
   if (image.assetId) return `asset:${image.assetId}`
   if (image.sha256) return `sha256:${image.sha256}`

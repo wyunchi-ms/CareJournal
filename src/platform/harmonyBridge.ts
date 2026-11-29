@@ -14,6 +14,10 @@ export interface HarmonyBridgeApi {
   pickFiles(mimeTypes: string): Promise<string>
   saveFile(filename: string, mimeType: string, base64: string): Promise<string>
   httpPost(url: string, headers: string, body: string, connectTimeout: number, readTimeout: number): Promise<string>
+  cloudCredentialsGet(): Promise<string>
+  cloudCredentialsSet(value: string): Promise<void>
+  cloudCredentialsRemove(): Promise<void>
+  cloudRequest(method: string, url: string, headers: string, bodyBase64: string, readTimeout: number): Promise<string>
   lanStart(alias: string, publicKey: string): Promise<string>
   lanStop(): Promise<void>
   lanRefresh(): Promise<void>
@@ -42,6 +46,42 @@ export function getHarmonyBridge() {
 
 export function parseHarmonyResult<T>(value: string): T {
   return JSON.parse(value) as T
+}
+
+function base64Bytes(bytes: Uint8Array) {
+  const parts: string[] = []
+  for (let offset = 0; offset < bytes.length; offset += 12288) {
+    let binary = ''
+    for (const byte of bytes.subarray(offset, offset + 12288)) binary += String.fromCharCode(byte)
+    parts.push(btoa(binary))
+  }
+  return parts.join('')
+}
+
+export async function fetchHarmonyCloud(url: string, init?: RequestInit): Promise<Response> {
+  if (!isHarmonyPlatform()) return fetch(url, { cache: 'no-store', ...init })
+  const headers = Object.fromEntries(new Headers(init?.headers).entries())
+  const body = init?.body
+  const bytes = typeof body === 'string'
+    ? new TextEncoder().encode(body)
+    : body instanceof Uint8Array
+      ? body
+      : body instanceof ArrayBuffer
+        ? new Uint8Array(body)
+        : undefined
+  if (body && !bytes) throw new Error('鸿蒙云同步请求内容格式无效')
+  const raw = await getHarmonyBridge().cloudRequest(
+    init?.method ?? 'GET',
+    url,
+    JSON.stringify(headers),
+    bytes ? base64Bytes(bytes) : '',
+    180000,
+  )
+  const result = parseHarmonyResult<{ status: number; bodyBase64: string }>(raw)
+  const data = result.bodyBase64
+    ? Uint8Array.from(atob(result.bodyBase64), (character) => character.charCodeAt(0))
+    : new Uint8Array()
+  return new Response([204, 205, 304].includes(result.status) ? null : data, { status: result.status })
 }
 
 export type HarmonyEventDetail =

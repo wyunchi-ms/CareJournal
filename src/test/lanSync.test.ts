@@ -242,6 +242,57 @@ describe('LAN sync transport', () => {
     expect(stored[0]?.pendingSync).toBe(true)
   })
 
+  it('keeps cloud asset metadata across pages without echoing downloaded entries into the upload queue', async () => {
+    const asset: MediaAsset = {
+      id: 'sha256:cloud-asset',
+      name: 'scan.dcm',
+      mimeType: 'application/dicom',
+      dataUrl: '',
+      sha256: 'cloud-asset',
+      createdAt: '2026-07-29T01:00:00.000Z',
+      updatedAt: '2026-07-29T01:00:00.000Z',
+    }
+    const record: ExamRecord = {
+      id: 'record-cloud',
+      reportType: 'MRI',
+      sampleDate: '2026-07-29',
+      indicators: [],
+      images: [{ id: 'image-cloud', assetId: asset.id, name: asset.name, mimeType: asset.mimeType, dataUrl: '', sha256: asset.sha256 }],
+      linkedEventIds: [],
+      fingerprint: 'record-cloud',
+      ocrStatus: 'completed',
+      ocrAttempts: 1,
+      createdAt: asset.createdAt,
+      updatedAt: asset.updatedAt,
+    }
+    repository.setCloudSyncEnabled(true)
+    try {
+      await mergeLanSyncSnapshot({ ...snapshot, events: [], assets: [asset] }, { fromCloud: true })
+      expect(await repository.list<MediaAsset>('asset')).toMatchObject([{ id: asset.id, pendingSync: true }])
+      expect(await repository.listCloudOutbox()).toEqual([])
+
+      await mergeLanSyncSnapshot({ ...snapshot, events: [], records: [record] }, { fromCloud: true })
+      expect(await repository.list<MediaAsset>('asset')).toMatchObject([{ id: asset.id, pendingSync: true }])
+      expect(await repository.listCloudOutbox()).toEqual([])
+    } finally {
+      repository.setCloudSyncEnabled(false)
+    }
+  })
+
+  it('retains LAN pruning of unreferenced asset metadata', async () => {
+    const asset: MediaAsset = {
+      id: 'sha256:lan-orphan',
+      name: 'orphan.dcm',
+      mimeType: 'application/dicom',
+      dataUrl: '',
+      sha256: 'lan-orphan',
+      createdAt: '2026-07-29T01:00:00.000Z',
+      updatedAt: '2026-07-29T01:00:00.000Z',
+    }
+    await mergeLanSyncSnapshot({ ...snapshot, events: [], assets: [asset] })
+    expect(await repository.list<MediaAsset>('asset')).toEqual([])
+  })
+
   it('advertises only assets whose bytes are actually available to peers', async () => {
     const pending: MediaAsset = {
       id: 'sha256:pending',

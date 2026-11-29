@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   addHarmonyEventListener,
+  fetchHarmonyCloud,
   getHarmonyBridge,
   isHarmonyPlatform,
   parseHarmonyResult,
   type HarmonyBridgeApi,
 } from '../platform/harmonyBridge'
 import { lanSyncTransport } from '../services/lanSyncTransport'
+import { repository } from '../db/repository'
+import { getSecureCloudCredentials, removeSecureCloudCredentials, setSecureCloudCredentials } from '../services/secureCloudCredentials'
+import { synchronizeCloud, testCloudConnection } from '../services/cloudSync'
 
 function mockBridge(): HarmonyBridgeApi {
   return {
@@ -25,6 +29,10 @@ function mockBridge(): HarmonyBridgeApi {
     pickFiles: vi.fn(async () => '[]'),
     saveFile: vi.fn(async () => ''),
     httpPost: vi.fn(async () => '{}'),
+    cloudCredentialsGet: vi.fn(async () => ''),
+    cloudCredentialsSet: vi.fn(async () => undefined),
+    cloudCredentialsRemove: vi.fn(async () => undefined),
+    cloudRequest: vi.fn(async () => JSON.stringify({ status: 200, bodyBase64: '' })),
     lanStart: vi.fn(async () => '{}'),
     lanStop: vi.fn(async () => undefined),
     lanRefresh: vi.fn(async () => undefined),
@@ -38,6 +46,7 @@ function mockBridge(): HarmonyBridgeApi {
 
 afterEach(async () => {
   await lanSyncTransport.stop().catch(() => undefined)
+  vi.unstubAllGlobals()
   delete window.CareJournalHarmony
 })
 
@@ -92,5 +101,91 @@ describe('HarmonyOS bridge', () => {
     await lanSyncTransport.setTransferActive(false)
     expect(bridge.lanSetTransferActive).toHaveBeenNthCalledWith(1, true)
     expect(bridge.lanSetTransferActive).toHaveBeenNthCalledWith(2, false)
+  })
+
+  it('uses the native secure store for cloud credentials on HarmonyOS', async () => {
+    const bridge = mockBridge()
+    window.CareJournalHarmony = bridge
+    vi.mocked(bridge.cloudCredentialsGet).mockResolvedValue('{"username":"example"}')
+    expect(await getSecureCloudCredentials()).toBe('{"username":"example"}')
+    await setSecureCloudCredentials('{"username":"updated"}')
+    expect(bridge.cloudCredentialsSet).toHaveBeenCalledWith('{"username":"updated"}')
+    await removeSecureCloudCredentials()
+    expect(bridge.cloudCredentialsRemove).toHaveBeenCalledOnce()
+  })
+
+  it('routes cloud login and binary media through the native HTTP bridge', async () => {
+    const bridge = mockBridge()
+    window.CareJournalHarmony = bridge
+    vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Web fetch must not send cloud traffic') }))
+    vi.mocked(bridge.cloudRequest).mockImplementation(async (method) => JSON.stringify({
+      status: method === 'PUT' ? 201 : 200,
+      bodyBase64: method === 'POST'
+        ? btoa('{"token":"test-token"}')
+        : method === 'GET' ? btoa('\x00\x80\xff') : '',
+    }))
+    await expect(testCloudConnection({
+      endpoint: 'https://example.test', username: 'test-user', password: 'test-password',
+    })).resolves.toBeUndefined()
+    const response = await fetchHarmonyCloud('https://blob.example.test/assets/test', {
+      method: 'PUT',
+      headers: { 'x-ms-version': '2023-11-03' },
+      body: Uint8Array.of(0, 127, 255),
+    })
+    expect(response.status).toBe(201)
+    const calls = vi.mocked(bridge.cloudRequest).mock.calls
+    expect(calls[0][0]).toBe('POST')
+    expect(JSON.parse(atob(calls[0][3]))).toEqual({ username: 'test-user', password: 'test-password' })
+    expect(calls[1][0]).toBe('PUT')
+    expect(Array.from(atob(calls[1][3]), (character) => character.charCodeAt(0))).toEqual([0, 127, 255])
+    const downloaded = await fetchHarmonyCloud('https://blob.example.test/assets/test')
+    expect(Array.from(new Uint8Array(await downloaded.arrayBuffer()))).toEqual([0, 128, 255])
+  })
+
+  it('replays an interrupted legacy pull and removes only matched cloud echo uploads', async () => {
+    const bridge = mockBridge()
+    window.CareJournalHarmony = bridge
+    const timestamp = '2026-07-29T01:00:00.000Z'
+    const asset = {
+      id: 'sha256:replayed', name: 'scan.dcm', mimeType: 'application/dicom',
+      dataUrl: '', pendingSync: true, sha256: 'replayed', createdAt: timestamp, updatedAt: timestamp,
+    }
+    const record = {
+      id: 'record-replayed', reportType: 'MRI', sampleDate: '2026-07-29',
+      images: [{ id: 'image-replayed', assetId: asset.id, name: asset.name, mimeType: asset.mimeType, dataUrl: '', sha256: asset.sha256 }],
+      indicators: [], linkedEventIds: [], fingerprint: 'replayed', ocrStatus: 'completed',
+      ocrAttempts: 1, createdAt: timestamp, updatedAt: timestamp,
+    }
+    vi.mocked(bridge.cloudCredentialsGet).mockResolvedValue(JSON.stringify({
+      endpoint: 'https://example.test', username: 'test-user', password: 'test-password',
+    }))
+    vi.mocked(bridge.cloudRequest).mockImplementation(async (method, url) => {
+      const body = method === 'POST' && url.endsWith('/login') ? { token: 'test-token' }
+        : url.includes('/sync?') ? {
+          changes: [
+            { seq: 1, kind: 'asset', id: asset.id, updatedAt: timestamp, deleted: false, payloadUrl: 'https://example.test/asset-payload' },
+            { seq: 2, kind: 'record', id: record.id, updatedAt: timestamp, deleted: false, payloadUrl: 'https://example.test/record-payload' },
+          ],
+          serverCursor: 2, hasMore: false,
+        } : url.endsWith('/asset-payload') ? asset : record
+      return JSON.stringify({ status: 200, bodyBase64: btoa(JSON.stringify(body)) })
+    })
+    try {
+      await repository.setCloudSyncState({ cursor: 2, cloudMergeVersion: 1, bootstrapped: true, deviceId: 'old-device' })
+      await repository.put('cloudOutbox', `asset:${asset.id}`, {
+        id: `asset:${asset.id}`, kind: 'asset', entityId: asset.id, updatedAt: timestamp, payload: asset,
+      })
+      await repository.put('cloudOutbox', `record:${record.id}`, {
+        id: `record:${record.id}`, kind: 'record', entityId: record.id, updatedAt: timestamp, payload: record,
+      })
+      await expect(synchronizeCloud()).resolves.toMatchObject({ sent: 0, received: 2, cursor: 2 })
+      expect(await repository.listCloudOutbox()).toEqual([])
+      expect((await repository.list<{ id: string; pendingSync?: boolean }>('asset'))[0]).toMatchObject({ id: asset.id, pendingSync: true })
+      expect(vi.mocked(bridge.cloudRequest).mock.calls.filter(([method, url]) => method === 'POST' && url.endsWith('/sync'))).toHaveLength(0)
+    } finally {
+      for (const kind of ['record', 'asset', 'syncTombstone', 'cloudOutbox', 'cloudSyncState'] as const) {
+        await repository.replaceKind(kind, [])
+      }
+    }
   })
 })

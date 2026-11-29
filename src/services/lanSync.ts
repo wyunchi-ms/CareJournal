@@ -607,7 +607,7 @@ async function persistAssets(assets: MediaAsset[]) {
 
 export async function mergeLanSyncSnapshot(
   incoming: LanSyncSnapshot,
-  options: { include?: LanSyncKindFilter } = {},
+  options: { include?: LanSyncKindFilter; fromCloud?: boolean } = {},
 ): Promise<MergedLanData> {
   if (incoming.version !== 1) throw new Error('对方使用了不兼容的局域网同步版本')
   const filtered = applyKindFilter(incoming, options.include)
@@ -645,7 +645,7 @@ export async function mergeLanSyncSnapshot(
   const mergedPins = mergeValues('pin', pins, filtered.pins, tombstones, summary)
   const mergedPlans = mergeValues('reimbursementPlan', reimbursementPlans, filtered.reimbursementPlans, tombstones, summary)
   const mergedAssets = await persistAssets(mergeAssetsById(assets, filtered.assets, tombstones, summary))
-  const catalog = reconcileMediaCatalog(mergedRecords, [], mergedPlans, mergedAssets, { pruneUnused: true })
+  const catalog = reconcileMediaCatalog(mergedRecords, [], mergedPlans, mergedAssets, { pruneUnused: !options.fromCloud })
 
   const replacements: Array<[EntityKind, Array<{ id: string; payload: unknown }>]> = [
     ['event', mergedEvents.map((payload) => ({ id: payload.id, payload }))],
@@ -656,7 +656,7 @@ export async function mergeLanSyncSnapshot(
     ['asset', catalog.assets.map((payload) => ({ id: payload.id, payload }))],
     ['syncTombstone', [...tombstones.values()].map((payload) => ({ id: payload.id, payload }))],
   ]
-  for (const [kind, entries] of replacements) await repository.replaceKind(kind, entries)
+  for (const [kind, entries] of replacements) await repository.replaceKind(kind, entries, { fromCloud: options.fromCloud })
 
   return {
     events: mergedEvents,

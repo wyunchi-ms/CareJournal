@@ -1,0 +1,15 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "FUNCTIONS_WORKER_RUNTIME": "node",
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "SYNC_USERNAME": "change-me",
+    "SYNC_PASSWORD": "use-a-long-unique-password",
+    "SYNC_JWT_SECRET": "replace-with-at-least-32-random-bytes",
+    "SYNC_STORAGE_ACCOUNT": "your-storage-account",
+    "SYNC_BLOB_CONTAINER": "carejournal",
+    "SYNC_TABLE_NAME": "CJJournal",
+    "SYNC_TOKEN_HOURS": "12",
+    "CORS_ORIGINS": "capacitor://localhost,http://localhost,https://localhost"
+  }
+}

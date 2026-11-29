@@ -372,6 +372,7 @@ export interface AppPreferences {
   darkMode: boolean
   chartIndicatorOrder: string[]
   chartPinnedIndicatorCodes: string[]
+  cloudSyncEnabled?: boolean
 }
 
 export type LanSyncEntityKind = 'event' | 'chemotherapyTemplate' | 'record' | 'pin' | 'reimbursementPlan' | 'asset'
@@ -494,6 +495,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   darkMode: false,
   chartIndicatorOrder: [],
   chartPinnedIndicatorCodes: [],
+  cloudSyncEnabled: false,
 }
 
 export const DEFAULT_VOCABULARY: DynamicVocabulary = {

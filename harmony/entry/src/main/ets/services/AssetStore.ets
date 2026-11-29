@@ -24,6 +24,7 @@ export class AssetStore {
 
   private extension(mimeType: string): string {
     if (mimeType === 'application/pdf') return 'pdf';
+    if (mimeType === 'application/dicom') return 'dcm';
     if (mimeType === 'image/png') return 'png';
     if (mimeType === 'image/webp') return 'webp';
     if (mimeType === 'image/heic' || mimeType === 'image/heif') return 'heic';
@@ -81,6 +82,7 @@ export class AssetStore {
 
   private mimeType(path: string): string {
     if (path.endsWith('.pdf')) return 'application/pdf';
+    if (path.endsWith('.dcm')) return 'application/dicom';
     if (path.endsWith('.png')) return 'image/png';
     if (path.endsWith('.webp')) return 'image/webp';
     if (path.endsWith('.heic')) return 'image/heic';

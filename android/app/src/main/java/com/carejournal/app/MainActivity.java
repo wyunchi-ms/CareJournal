@@ -28,6 +28,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(BackupZipPlugin.class);
         registerPlugin(ImageStoragePlugin.class);
         registerPlugin(LanSyncPlugin.class);
+        registerPlugin(SecureCloudCredentialsPlugin.class);
         registerPlugin(StartupPlugin.class);
         super.onCreate(savedInstanceState);
 

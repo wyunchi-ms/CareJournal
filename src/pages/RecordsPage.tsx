@@ -1,6 +1,6 @@
 import { format, parseISO } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
-import { FileImage, FileText, FileUp, Plus, RefreshCw, Save, Search, Trash2, X } from 'lucide-react'
+import { FileImage, FileUp, Plus, RefreshCw, Save, ScanLine, Search, Trash2, X } from 'lucide-react'
 import { useDeferredValue, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ChoicePicker } from '../components/ChoicePicker'
@@ -11,6 +11,7 @@ import { HistoryCombobox } from '../components/HistoryCombobox'
 import { DetailEditButton, Modal } from '../components/Modal'
 import { ImagePreview } from '../components/ImagePreview'
 import { PdfPreview } from '../components/PdfPreview'
+import { DicomPreview } from '../components/DicomPreview'
 import { RecordFilterPicker } from '../components/RecordFilterPicker'
 import { RecordSummaryContent } from '../components/RecordSummaryContent'
 import { RecordIndicatorEditor } from '../components/RecordIndicatorEditor'
@@ -110,6 +111,22 @@ function RecordDetail({ record, onClose, onRecognized, onOpenRecord }: { record:
   const [recognizing, setRecognizing] = useState(false)
   const [recognizeError, setRecognizeError] = useState('')
   const [trendIndicator, setTrendIndicator] = useState<LabIndicator | null>(null)
+  const imageGroups = useMemo(() => {
+    const groups = new Map<string, typeof record.images>()
+    for (const image of record.images) {
+      const dicom = image.mimeType === 'application/dicom' || /\.(?:dcm|dicom)$/i.test(image.name)
+      const path = image.relativePath?.replace(/\\/g, '/')
+      const folder = path?.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+      const legacySeries = !folder && /^序列\s*(\d+)\s*·\s*影像\s*\d+\.(?:dcm|dicom)$/i.exec(image.name)?.[1]
+      const key = dicom
+        ? folder ? `dicom:folder:${folder}` : legacySeries ? `dicom:legacy:${legacySeries}` : 'dicom:other'
+        : `file:${image.id}`
+      const group = groups.get(key) ?? []
+      group.push(image)
+      groups.set(key, group)
+    }
+    return [...groups.values()]
+  }, [record])
 
   async function confirmDelete() {
     setDeleting(true)
@@ -156,14 +173,18 @@ function RecordDetail({ record, onClose, onRecognized, onOpenRecord }: { record:
       </div> : <p className="muted-text">这份报告没有结构化数值指标。</p>}
     </section>
     {trendIndicator && <IndicatorTrendDetail indicator={trendIndicator} onClose={() => setTrendIndicator(null)} onOpenRecord={onOpenRecord} />}
-    {record.images.length > 0 && <section><h3>原始文件</h3><div className="image-gallery">{record.images.map((image) => {
+    {record.images.length > 0 && <section><h3>原始文件</h3>{imageGroups.some((group) => group[0].mimeType === 'application/dicom' || /\.(?:dcm|dicom)$/i.test(group[0].name)) && <p className="muted-text">点击 DICOM 序列在线阅片；打开过的影像会缓存在本机。</p>}<div className="image-gallery">{imageGroups.map((group) => {
+      const image = group[0]
       const source = storedImageSource(image)
+      if (image.mimeType === 'application/dicom' || /\.(?:dcm|dicom)$/i.test(image.name)) {
+        return <DicomPreview key={image.id} image={image} images={group} />
+      }
       if (image.mimeType === 'application/pdf' || /\.pdf$/i.test(image.name)) {
         return source
-          ? <PdfPreview key={image.id} src={source} name={image.name} description="PDF 检查报告" className="record-pdf-file" />
-          : <div key={image.id} className="record-pdf-file unavailable"><FileText /><span><strong>{image.name}</strong><small>PDF 内容不可用</small></span></div>
+          ? <PdfPreview key={image.id} src={source} image={image} name={image.name} description="PDF 检查报告" className="record-pdf-file" />
+          : <PdfPreview key={image.id} src="" image={image} name={image.name} description="PDF 检查报告" className="record-pdf-file" />
       }
-      return source ? <ImagePreview key={image.id} src={source} alt={`检查报告：${image.name}`} /> : null
+      return <ImagePreview key={image.id} src={source} image={image} alt={`检查报告：${image.name}`} />
     })}</div></section>}
     {record.summary && <section className="report-conclusion"><h3>报告结论</h3><p className="summary-text">{record.summary}</p></section>}
     {recognizeError && <p className="form-error record-detail-action-error" role="alert">{recognizeError}</p>}
@@ -229,6 +250,8 @@ export function RecordsPage() {
       .map(([label, count]) => ({ label, count }))
       .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
   }, [records])
+  const mriGroup = typeGroups.find((group) => group.label === '磁共振（MRI）')
+  const mriSelected = selectedTypes.length === 1 && selectedTypes[0] === mriGroup?.label
 
   const filtered = useMemo(() => records.filter((record) => {
     const normalizedType = recordDisplayType(record)
@@ -297,6 +320,10 @@ export function RecordsPage() {
       />
       <Link className="icon-button records-import-button" to="/import" aria-label="导入报告" title="导入报告"><FileUp /></Link>
     </section>}
+    {mriGroup && <button type="button" className="button secondary records-mri-shortcut" aria-pressed={mriSelected} onClick={() => {
+      setSelectedTypes(mriSelected ? [] : [mriGroup.label])
+      if (!mriSelected) setSelectedHospitals([])
+    }}><ScanLine aria-hidden="true" />核磁影像 <small>{mriGroup.count} 份检查 · 查看影像与报告</small></button>}
     {records.length > 0 && (selectedTypes.length > 0 || selectedHospitals.length > 0) && <div className="active-filter-row" aria-label="已选筛选条件">
       {selectedTypes.map((type) => <button key={`type:${type}`} type="button" className="filter-chip" onClick={() => toggleType(type)} aria-label={`移除类型筛选：${type}`}><span>类型：{type}</span><X /></button>)}
       {selectedHospitals.map((hospital) => <button key={`hospital:${hospital}`} type="button" className="filter-chip hospital" onClick={() => toggleHospital(hospital)} aria-label={`移除医院筛选：${hospital}`}><span>医院：{hospital}</span><X /></button>)}

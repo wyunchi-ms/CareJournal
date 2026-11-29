@@ -10,6 +10,7 @@ const folderImport = vi.hoisted(() => ({
 const appState = vi.hoisted(() => ({
   ocrJobs: [] as Array<Record<string, unknown>>,
   configured: false,
+  saveRecord: vi.fn(),
 }))
 
 vi.mock('@capacitor/core', () => ({
@@ -71,6 +72,7 @@ vi.mock('../store/AppContext', () => ({
     removeOcrJob: vi.fn(),
     retryAllFailedOcrJobs: vi.fn(),
     clearCompletedOcrJobs: vi.fn(),
+    saveRecord: appState.saveRecord,
   }),
 }))
 
@@ -85,6 +87,7 @@ afterEach(() => {
   enqueueOcrImage.mockReset()
   appState.ocrJobs = []
   appState.configured = false
+  appState.saveRecord.mockReset().mockResolvedValue(undefined)
 })
 
 describe('import page', () => {
@@ -221,5 +224,26 @@ describe('import page', () => {
     fireEvent.click(screen.getByRole('button', { name: '预览 PDF：检查报告.pdf' }))
 
     expect(screen.getByRole('dialog', { name: 'PDF 预览' })).toBeInTheDocument()
+  })
+
+  it('saves selected DICOM images and reports together as an MRI record', async () => {
+    const { container } = renderImportPage()
+    const input = container.querySelector<HTMLInputElement>('input[accept^=".dcm"]')!
+    const dicom = new File(['DICM test data'], 'series-1.dcm', { type: 'application/dicom' })
+    const report = new File(['%PDF-1.4 test'], 'report.pdf', { type: 'application/pdf' })
+
+    fireEvent.change(input, { target: { files: [dicom, report] } })
+    await screen.findByText('series-1.dcm')
+    fireEvent.click(screen.getByRole('button', { name: '保存 MRI 检查记录' }))
+
+    await waitFor(() => expect(appState.saveRecord).toHaveBeenCalledOnce())
+    expect(appState.saveRecord.mock.calls[0][0]).toMatchObject({
+      reportType: '核磁检查',
+      ocrStatus: 'not_requested',
+      images: [
+        { name: 'series-1.dcm', mimeType: 'application/dicom' },
+        { name: 'report.pdf', mimeType: 'application/pdf' },
+      ],
+    })
   })
 })

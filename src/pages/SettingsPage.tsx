@@ -1,6 +1,7 @@
 import { AlertTriangle, Archive, Check, CheckCircle2, ChevronRight, Download, Eye, EyeOff, Globe2, KeyRound, Moon, ScanText, ShieldCheck, Sun, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { ChoicePicker } from '../components/ChoicePicker'
+import { CloudSyncPanel } from '../components/CloudSyncPanel'
 import { ConfirmSheet } from '../components/ConfirmSheet'
 import { LanSyncPanel } from '../components/LanSyncPanel'
 import { SettingsCollapsibleCard } from '../components/SettingsCollapsibleCard'
@@ -222,6 +223,7 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
         </div>
         <label className="privacy-ocr-setting"><span className="settings-icon"><ScanText /></span><span><strong>PaddleOCR 本地脱敏</strong><small>先在设备上提取文字并删除患者姓名、病案号、住院号、身份证号和电话等信息；医院与科室会保留。开启后，原始图片不会发送给 LLM。</small></span><input type="checkbox" aria-label="PaddleOCR 本地脱敏" checked={form.localPrivacyOcrEnabled} onChange={(e) => setForm((current) => ({ ...current, localPrivacyOcrEnabled: e.target.checked }))} /></label>
       </SettingsCollapsibleCard>
+      <CloudSyncPanel onEnabledChange={(cloudSyncEnabled) => setForm((current) => ({ ...current, cloudSyncEnabled }))} />
       {!lanSyncManagedGlobally && <LanSyncPanel />}
       <SettingsCollapsibleCard
         className="backup-entry-card"

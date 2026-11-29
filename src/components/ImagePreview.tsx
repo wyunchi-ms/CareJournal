@@ -2,6 +2,8 @@ import { Maximize2, Minus, Plus, RotateCcw, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from 'react'
+import type { StoredImage } from '../types'
+import { resolvePreviewSource } from '../services/previewSource'
 import { isTopModal, registerModal, unregisterModal } from './modalStack'
 
 interface PreviewTransform {
@@ -32,8 +34,11 @@ function midpoint([first, second]: Point[]) {
   return { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 }
 }
 
-export function ImagePreview({ src, alt, className = '' }: { src: string; alt: string; className?: string }) {
+export function ImagePreview({ src, alt, className = '', image }: { src: string; alt: string; className?: string; image?: StoredImage }) {
   const [open, setOpen] = useState(false)
+  const [previewSrc, setPreviewSrc] = useState(src)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
   const [view, setView] = useState<PreviewTransform>(INITIAL_TRANSFORM)
   const viewRef = useRef<PreviewTransform>(INITIAL_TRANSFORM)
   const stackId = useRef(Symbol('image-preview'))
@@ -77,6 +82,16 @@ export function ImagePreview({ src, alt, className = '' }: { src: string; alt: s
     setOpen(false)
     resetView()
   }, [resetView])
+
+  useEffect(() => {
+    if (!open || previewSrc || !image) return
+    let active = true
+    void resolvePreviewSource(image)
+      .then((source) => { if (active) setPreviewSrc(source) })
+      .catch((loadError) => { if (active) setError(loadError instanceof Error ? loadError.message : '影像加载失败') })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [image, open, previewSrc])
 
   const changeScale = useCallback((requestedScale: number, clientPoint?: Point) => {
     const current = viewRef.current
@@ -193,8 +208,8 @@ export function ImagePreview({ src, alt, className = '' }: { src: string; alt: s
   }
 
   return <>
-    <button type="button" className={`image-thumbnail ${className}`.trim()} onClick={() => setOpen(true)} aria-label={`放大预览：${alt}`}>
-      <img src={src} alt={alt} loading="lazy" />
+    <button type="button" className={`image-thumbnail ${className}`.trim()} onClick={() => { setPreviewSrc(src); setLoading(Boolean(!src && image)); setError(''); setOpen(true) }} aria-label={`放大预览：${alt}`}>
+      {src ? <img src={src} alt={alt} loading="lazy" /> : <span>{image?.name || '影像'}</span>}
       <span className="image-thumbnail-hint" aria-hidden="true"><Maximize2 /></span>
     </button>
     {open && createPortal(<div className="image-preview-backdrop" role="dialog" aria-modal="true" aria-label="图片预览" onMouseDown={(event) => { if (event.target === event.currentTarget) close() }}>
@@ -216,14 +231,16 @@ export function ImagePreview({ src, alt, className = '' }: { src: string; alt: s
         onDoubleClick={(event) => changeScale(view.scale === MIN_SCALE ? 2 : MIN_SCALE, { x: event.clientX, y: event.clientY })}
         onWheel={handleWheel}
       >
-        <img
+        {loading && <span role="status">正在加载影像…</span>}
+        {error && <span role="alert">{error}</span>}
+        {previewSrc && <img
           ref={imageRef}
-          src={src}
+          src={previewSrc}
           alt={alt}
           draggable={false}
           onLoad={() => updateView(viewRef.current)}
           style={{ transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.scale})` }}
-        />
+        />}
       </div>
       <p>双指缩放，放大后单指拖动；双击可快速切换</p>
     </div>, document.body)}

@@ -10,6 +10,7 @@ vi.mock('../db/repository', async (importOriginal) => ({
   repository: {
     native: false,
     removePersistedCompletedOcrJobs: vi.fn(),
+    setCloudSyncEnabled: vi.fn(),
     list: vi.fn(async (kind: string) => [...stored.entries()].filter(([key]) => key.startsWith(`${kind}:`)).map(([, value]) => value)),
     put: vi.fn(async (kind: string, id: string, payload: unknown) => { stored.set(`${kind}:${id}`, payload) }),
     remove: vi.fn(),

@@ -1,0 +1,54 @@
+# CareJournal personal cloud sync API
+
+This Azure Functions v4 project is the first self-hosted cloud-sync backend for CareJournal. It is designed for one account shared by that account's devices. It does not provide account registration or multi-user tenancy.
+
+## Data layout
+
+- Azure Table Storage contains the monotonically sequenced change journal, current entity pointers, and idempotency keys.
+- Azure Blob Storage keeps versioned JSON entity payloads and original media in a private container. The API issues short-lived, blob-scoped user-delegation SAS URLs so clients can transfer large media directly.
+- The Android app keeps the username, password, and server URL encrypted with an Android Keystore AES-GCM key. The server requires HTTPS except for localhost development.
+- Data is protected by Azure Storage's server-side encryption and TLS; this version does not provide client-side end-to-end encryption. The server/storage administrator can access stored data.
+
+## Configure and run locally
+
+Use Node.js 20 or later and Azure Functions Core Tools v4. Create `local.settings.json` from `local.settings.example.json`; do not commit it. For local storage emulation, set `AzureWebJobsStorage` to a local Azurite connection string and authenticate the Azure SDK with `az login` for the data Storage account.
+
+Set `SYNC_USERNAME`, `SYNC_PASSWORD` (at least 16 characters), `SYNC_JWT_SECRET` (at least 32 random bytes), and `SYNC_STORAGE_ACCOUNT`. Configure `SYNC_BLOB_CONTAINER`, `SYNC_TABLE_NAME`, and `CORS_ORIGINS` as needed. `CORS_ORIGINS` is a comma-separated allowlist; include the app's actual WebView origin and any browser origin used for development. Blob Storage CORS must separately allow `GET`, `PUT`, and `OPTIONS` from those origins and permit the `x-ms-version`, `x-ms-blob-content-type`, and `content-type` request headers for direct SAS transfers.
+
+```powershell
+npm ci
+npm run build
+npm start
+```
+
+The local API base path is `http://localhost:7071/api/v1`. `GET /health` checks the HTTP host; authenticated operations initialize the configured Table and private Blob container on first use.
+
+## Deploy to Azure
+
+Create a Function App and its separate Functions host-storage account, then publish this directory with Core Tools:
+
+```powershell
+npm ci
+npm run build
+func azure functionapp publish <function-app-name>
+```
+
+Enable a system-assigned managed identity on the Function App. Grant it `Storage Table Data Contributor`, `Storage Blob Data Contributor`, and `Storage Blob Delegator` on the sync Storage account. Configure the Functions host storage using the Azure Functions identity-based connection settings and the runtime-required host-storage data roles. Set the application settings listed above in Function App configuration; keep the password and JWT secret in protected application settings or a secret store, never in source control or build output. Set the Function App's CORS allowlist and the sync Storage account's Blob CORS rules before using the Android client.
+
+The Azure Functions host storage is distinct from the sync data storage so the runtime's host access does not require sharing a storage account key with the API. Review Azure costs, region, retention, backup, network, and access policies before storing medical data.
+
+## Client behavior and current limits
+
+The Android Settings page accepts the HTTPS Function App base URL, username, and password. Saving tests login and stores the credentials locally; **立即云同步** uploads queued changes and pulls journal pages. LAN sync remains independent. New devices pull existing records incrementally from cursor zero. Opening a cloud-backed report or supported DICOM file downloads it and stores a local cached copy.
+
+The DICOM reader supports uncompressed Explicit/Implicit VR Little Endian and JPEG Lossless (1.2.840.10008.1.2.4.70), 8/16-bit single-channel grayscale pixels, window/level, inversion, and frame/slice navigation. Other compressed syntaxes and color DICOM are retained as original files but are not rendered by this reader.
+
+Existing MRI objects in other Storage accounts are not automatically copied by deployment. Import only after validating their DICOM/report association and the destination mapping; preserve the source objects until the imported data is verified.
+
+## Import a legacy MRI index
+
+`scripts/import-legacy-mri.mjs` migrates single-study MR manifests from the legacy `mri-index` Blob container. It ignores CT/DX studies, preserves each original DICOM byte-for-byte, and creates a record with its images in series/instance order. It does not invent reports when the index contains no associated report files. Storage access uses the current Azure PowerShell login (`Connect-AzAccount`); that identity needs Blob Data Reader on the source and Blob Data Contributor on the destination.
+
+Set `LEGACY_STORAGE_ACCOUNT` and `SYNC_STORAGE_ACCOUNT` to distinct account names, and optionally `SYNC_BLOB_CONTAINER` (default: `carejournal`). Run `node scripts/import-legacy-mri.mjs` from this directory first: without `--apply` it validates source references and reports counts without copying data or printing patient details. For the actual import, securely set `SYNC_SERVER_URL` to the Function App's HTTPS origin and `SYNC_USERNAME` and `SYNC_PASSWORD` to its existing account credentials. Run `node scripts/import-legacy-mri.mjs --apply --limit-studies=1` to verify the first study, then `node scripts/import-legacy-mri.mjs --apply` for all studies. The importer uses deterministic IDs and idempotent operations, so it can be restarted; source objects are never deleted or modified. Keep credentials out of terminal output and source control.
+
+For large indexes, `--apply --direct-table` batches asset journal entries in Azure Table transactions instead of sending each entry through the Function API. This mode needs Table Data Contributor on the destination, must target the same storage account and table as the Function App, and still verifies each completed record through the API. After confirming a prefix of studies, `--skip-studies=N` can resume from the next study in the importer's stable (smallest-first) order.

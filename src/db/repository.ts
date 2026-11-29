@@ -3,10 +3,12 @@ import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from '@cap
 import Dexie, { type EntityTable } from 'dexie'
 import { getHarmonyBridge, isHarmonyPlatform, parseHarmonyResult } from '../platform/harmonyBridge'
 
-export type EntityKind = 'event' | 'chemotherapyTemplate' | 'record' | 'pin' | 'preferences' | 'ocrJob' | 'reimbursementPlan' | 'asset' | 'syncTombstone'
+export type EntityKind = 'event' | 'chemotherapyTemplate' | 'record' | 'pin' | 'preferences' | 'ocrJob' | 'reimbursementPlan' | 'asset' | 'syncTombstone' | 'cloudOutbox' | 'cloudSyncState'
 export interface EntityWrite { kind: EntityKind; id: string; payload: unknown }
 
 const syncableKinds = new Set<EntityKind>(['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset'])
+export const cloudSyncKinds = ['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset'] as const
+export type CloudSyncKind = typeof cloudSyncKinds[number]
 const datePattern = /^\d{4}-\d{2}-\d{2}$/
 
 /**
@@ -50,6 +52,7 @@ export class LocalRepository {
   private nativeDb?: SQLiteDBConnection
   private initialized = false
   private initializing?: Promise<void>
+  private cloudSyncEnabled = false
   readonly native = Capacitor.isNativePlatform() || isHarmonyPlatform()
   private readonly harmony = isHarmonyPlatform()
 
@@ -215,10 +218,27 @@ export class LocalRepository {
     await this.nativeDb!.run('DELETE FROM entities WHERE key = ?', [key])
   }
 
+  private async queueCloudChange(kind: EntityKind, id: string, payload: unknown, deletedAt?: string) {
+    if (!this.cloudSyncEnabled || !syncableKinds.has(kind)) return
+    const updatedAt = deletedAt ?? (payload as { updatedAt?: string } | undefined)?.updatedAt ?? new Date().toISOString()
+    const outboxId = `${kind}:${id}`
+    await this.putStored('cloudOutbox', outboxId, {
+      id: outboxId,
+      kind: kind as CloudSyncKind,
+      entityId: id,
+      updatedAt,
+      ...(deletedAt ? { deletedAt } : {}),
+      ...(payload !== undefined ? { payload } : {}),
+    })
+  }
+
   async put<T>(kind: EntityKind, id: string, payload: T) {
     await this.init()
     await this.putStored(kind, id, payload)
-    if (syncableKinds.has(kind)) await this.removeStored('syncTombstone', `${kind}:${id}`)
+    if (syncableKinds.has(kind)) {
+      await this.removeStored('syncTombstone', `${kind}:${id}`)
+      await this.queueCloudChange(kind, id, payload)
+    }
   }
 
   async putMany(entries: EntityWrite[]) {
@@ -231,20 +251,39 @@ export class LocalRepository {
         payload: normalized,
       }
     })
+    const outboxRows = this.cloudSyncEnabled
+      ? rows.filter((row) => syncableKinds.has(row.kind)).map((row) => {
+        const outboxId = `${row.kind}:${row.id}`
+        const payload = {
+          id: outboxId,
+          kind: row.kind,
+          entityId: row.id,
+          updatedAt: row.updatedAt,
+          payload: row.payload,
+        }
+        return {
+          key: `cloudOutbox:${outboxId}`,
+          kind: 'cloudOutbox' as const,
+          id: outboxId,
+          updatedAt: row.updatedAt,
+          payload,
+        }
+      })
+      : []
     if (this.harmony) {
-      await getHarmonyBridge().putEntities(JSON.stringify(rows.map((row) => ({
+      await getHarmonyBridge().putEntities(JSON.stringify([...rows, ...outboxRows].map((row) => ({
         ...row, payload: JSON.stringify(row.payload), clearTombstone: syncableKinds.has(row.kind),
       }))))
       return
     }
     if (!this.native) {
       await this.webDb.transaction('rw', this.webDb.entities, async () => {
-        await this.webDb.entities.bulkPut(rows)
+        await this.webDb.entities.bulkPut([...rows, ...outboxRows])
         await this.webDb.entities.bulkDelete(rows.filter((row) => syncableKinds.has(row.kind)).map((row) => `syncTombstone:${row.kind}:${row.id}`))
       })
       return
     }
-    const statements = rows.flatMap((row) => [
+    const statements = [...rows, ...outboxRows].flatMap((row) => [
       {
         statement: 'INSERT OR REPLACE INTO entities (key, kind, entity_id, updated_at, payload) VALUES (?, ?, ?, ?, ?)',
         values: [row.key, row.kind, row.id, row.updatedAt, JSON.stringify(row.payload)],
@@ -259,18 +298,44 @@ export class LocalRepository {
     await this.removeStored(kind, id)
     if (syncableKinds.has(kind)) {
       const now = new Date().toISOString()
-      await this.putStored('syncTombstone', `${kind}:${id}`, {
+      const tombstone = {
         id: `${kind}:${id}`,
         entityKind: kind,
         entityId: id,
         deletedAt: now,
         updatedAt: now,
-      })
+      }
+      await this.putStored('syncTombstone', `${kind}:${id}`, tombstone)
+      await this.queueCloudChange(kind, id, undefined, now)
     }
   }
 
-  async replaceKind<T>(kind: EntityKind, entries: Array<{ id: string; payload: T }>) {
+  async replaceKind<T>(kind: EntityKind, entries: Array<{ id: string; payload: T }>, options: { fromCloud?: boolean } = {}) {
     await this.init()
+    const previous = !options.fromCloud && syncableKinds.has(kind) && this.cloudSyncEnabled
+      ? await this.list<{ id: string; updatedAt?: string }>(kind)
+      : []
+    const nextIds = new Set(entries.map(({ id }) => id))
+    const removedAt = new Date().toISOString()
+    const removedOutbox = previous
+      .filter((entry) => !nextIds.has(entry.id))
+      .map((entry) => {
+        const id = `${kind}:${entry.id}`
+        const tombstone = {
+          id,
+          entityKind: kind,
+          entityId: entry.id,
+          deletedAt: removedAt,
+          updatedAt: removedAt,
+        }
+        return {
+          key: `cloudOutbox:${id}`,
+          kind: 'cloudOutbox' as const,
+          id,
+          updatedAt: removedAt,
+          payload: { id, kind, entityId: entry.id, updatedAt: removedAt, deletedAt: removedAt, payload: tombstone },
+        }
+      })
     if (this.harmony) {
       const normalized = entries.map(({ id, payload }) => {
         const normalizedPayload = normalizeEntityPayload(kind, payload)
@@ -281,6 +346,14 @@ export class LocalRepository {
         }
       })
       await getHarmonyBridge().replaceEntities(kind, JSON.stringify(normalized))
+      if (removedOutbox.length) {
+        await getHarmonyBridge().putEntities(JSON.stringify(removedOutbox.map((row) => ({
+          ...row, payload: JSON.stringify(row.payload), clearTombstone: false,
+        }))))
+      }
+      if (!options.fromCloud && this.cloudSyncEnabled && syncableKinds.has(kind)) {
+        for (const { id, payload } of entries) await this.queueCloudChange(kind, id, payload)
+      }
       if (syncableKinds.has(kind)) {
         for (const { id } of entries) await this.removeStored('syncTombstone', `${kind}:${id}`)
       }
@@ -302,6 +375,21 @@ export class LocalRepository {
         }))
         if (syncableKinds.has(kind)) {
           await this.webDb.entities.bulkDelete(entries.map(({ id }) => `syncTombstone:${kind}:${id}`))
+        }
+        if (removedOutbox.length) await this.webDb.entities.bulkPut(removedOutbox)
+        if (!options.fromCloud && this.cloudSyncEnabled && syncableKinds.has(kind)) {
+          await this.webDb.entities.bulkPut(entries.map(({ id, payload }) => {
+            const row = normalizeEntityPayload(kind, payload)
+            const updatedAt = (row as { updatedAt?: string }).updatedAt ?? new Date().toISOString()
+            const outboxId = `${kind}:${id}`
+            return {
+              key: `cloudOutbox:${outboxId}`,
+              kind: 'cloudOutbox' as const,
+              id: outboxId,
+              updatedAt,
+              payload: { id: outboxId, kind, entityId: id, updatedAt, payload: row },
+            }
+          }))
         }
       })
       return
@@ -335,7 +423,63 @@ export class LocalRepository {
         })
       }
     }
+    if (removedOutbox.length) {
+      for (const row of removedOutbox) {
+        set.push({
+          statement: 'INSERT OR REPLACE INTO entities (key, kind, entity_id, updated_at, payload) VALUES (?, ?, ?, ?, ?)',
+          values: [row.key, row.kind, row.id, row.updatedAt, JSON.stringify(row.payload)],
+        })
+      }
+    }
+    if (!options.fromCloud && this.cloudSyncEnabled && syncableKinds.has(kind)) {
+      for (const { id, payload } of entries) {
+        const normalized = normalizeEntityPayload(kind, payload)
+        const updatedAt = (normalized as { updatedAt?: string }).updatedAt ?? now
+        const outboxId = `${kind}:${id}`
+        set.push({
+          statement: 'INSERT OR REPLACE INTO entities (key, kind, entity_id, updated_at, payload) VALUES (?, ?, ?, ?, ?)',
+          values: [
+            `cloudOutbox:${outboxId}`,
+            'cloudOutbox',
+            outboxId,
+            updatedAt,
+            JSON.stringify({ id: outboxId, kind, entityId: id, updatedAt, payload: normalized }),
+          ],
+        })
+      }
+    }
     await this.nativeDb!.executeSet(set)
+  }
+
+  setCloudSyncEnabled(enabled: boolean) {
+    this.cloudSyncEnabled = enabled
+  }
+
+  async listCloudOutbox() {
+    return this.list<{
+      id: string
+      kind: CloudSyncKind
+      entityId: string
+      updatedAt: string
+      deletedAt?: string
+      payload?: unknown
+    }>('cloudOutbox')
+  }
+
+  async removeCloudOutbox(id: string) {
+    await this.init()
+    await this.removeStored('cloudOutbox', id)
+  }
+
+  async getCloudSyncState<T>() {
+    const [state] = await this.list<T>('cloudSyncState')
+    return state
+  }
+
+  async setCloudSyncState<T>(state: T) {
+    const id = 'main'
+    await this.init()
+    await this.putStored('cloudSyncState', id, state)
   }
 }
 

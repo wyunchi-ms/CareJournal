@@ -71,7 +71,7 @@ interface AppState {
   restoreBackup: (payload: BackupPayload) => Promise<void>
   deduplicateImagesGlobally: () => Promise<ImageDeduplicationResult>
   createLanSnapshot: (deviceName: string) => Promise<LanSyncSnapshot>
-  mergeLanSnapshot: (snapshot: LanSyncSnapshot, options?: { include?: LanSyncKindFilter }) => Promise<LanSyncMergeSummary>
+  mergeLanSnapshot: (snapshot: LanSyncSnapshot, options?: { include?: LanSyncKindFilter; fromCloud?: boolean }) => Promise<LanSyncMergeSummary>
   previewLanSnapshot: (snapshot: LanSyncSnapshot) => Promise<LanSyncPreview>
   storeLanAsset: (asset: MediaAsset) => Promise<void>
   finalizeLanAssets: () => Promise<void>
@@ -146,6 +146,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (loadedPreferences[0]) {
         const migratedPreferences = normalizeAppPreferences(loadedPreferences[0])
         setPreferences(migratedPreferences)
+        repository.setCloudSyncEnabled(migratedPreferences.cloudSyncEnabled === true)
         if (JSON.stringify(migratedPreferences) !== JSON.stringify(loadedPreferences[0])) {
           await repository.put('preferences', 'main', migratedPreferences)
         }
@@ -170,7 +171,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         initialCatalog.jobs,
         fingerprinted.reimbursementPlans,
         initialCatalog.assets,
-        { pruneUnused: true },
+        { pruneUnused: normalizeAppPreferences(loadedPreferences[0]).cloudSyncEnabled !== true },
       )
       const loadedRecordsById = new Map(loadedRecords.map((record) => [record.id, record]))
       const loadedJobsById = new Map(loadedOcrJobs.map((job) => [job.id, job]))
@@ -469,6 +470,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const savePreferences = useCallback(async (next: AppPreferences) => {
     await repository.put('preferences', 'main', next)
+    repository.setCloudSyncEnabled(next.cloudSyncEnabled === true)
     setPreferences(next)
   }, [])
 
@@ -612,6 +614,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ...payload.preferences,
       locale: payload.preferences.locale ?? preferences.locale,
       llm: mergePortableLlmSettings(portableLlm, preferences.llm),
+      cloudSyncEnabled: preferences.cloudSyncEnabled === true,
     })
     await repository.put('preferences', 'main', nextPreferences)
     setEvents(byDateDescending(payload.events))
@@ -630,7 +633,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setReimbursementPlans(sortedReimbursementPlans)
     setPreferences(nextPreferences)
     void garbageCollectNativeImages(sortedRecords, [], sortedReimbursementPlans).catch(console.warn)
-  }, [preferences.llm, preferences.locale])
+  }, [preferences.cloudSyncEnabled, preferences.llm, preferences.locale])
 
   const deduplicateImagesGlobally = useCallback(async (): Promise<ImageDeduplicationResult> => {
     const fingerprinted = await addMissingVisualFingerprints(recordsRef.current, reimbursementPlansRef.current)
@@ -663,7 +666,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [storeCatalogAssets])
 
-  const mergeLanSnapshot = useCallback(async (snapshot: LanSyncSnapshot, options?: { include?: LanSyncKindFilter }) => {
+  const mergeLanSnapshot = useCallback(async (snapshot: LanSyncSnapshot, options?: { include?: LanSyncKindFilter; fromCloud?: boolean }) => {
     const merged = await mergeLanSyncSnapshot(snapshot, options)
     setEvents(byDateDescending(merged.events))
     setChemotherapyTemplates(sortTreatmentTemplates(merged.chemotherapyTemplates))

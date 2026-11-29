@@ -120,6 +120,81 @@ describe('record type filter', () => {
     expect(screen.getByRole('dialog', { name: '实验室检查' })).toHaveTextContent('测试报告结论')
   })
 
+  it('offers the DICOM viewer for MRI source images', () => {
+    records.push({
+      ...record('mri-dicom', 'MRI'),
+      sampleDate: '2026-08-03',
+      images: [{
+        id: 'mri-series',
+        assetId: `sha256:${'a'.repeat(64)}`,
+        name: 'series.dcm',
+        mimeType: 'application/dicom',
+        dataUrl: '',
+        sha256: 'a'.repeat(64),
+      }],
+    })
+    render(<MemoryRouter><RecordsPage /></MemoryRouter>)
+
+    fireEvent.click(document.querySelector('.record-row')!)
+
+    expect(screen.getByRole('button', { name: '查看 DICOM 影像：series.dcm' })).toBeInTheDocument()
+  })
+
+  it('offers a direct MRI shortcut that filters records and opens the series viewer', () => {
+    records.push({
+      ...record('mri-shortcut', 'MRI'),
+      sampleDate: '2026-08-03',
+      images: [{
+        id: 'mri-slice',
+        assetId: `sha256:${'a'.repeat(64)}`,
+        name: 'scan.dcm',
+        mimeType: 'application/dicom',
+        dataUrl: '',
+        sha256: 'a'.repeat(64),
+      }],
+    })
+    render(<MemoryRouter><RecordsPage /></MemoryRouter>)
+    const shortcut = screen.getByRole('button', { name: /核磁影像 2 份检查/ })
+    fireEvent.click(shortcut)
+    expect(shortcut).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('显示 2 条')).toBeInTheDocument()
+    fireEvent.click(document.querySelector('.record-row')!)
+    expect(screen.getByRole('button', { name: '查看 DICOM 影像：scan.dcm' })).toBeInTheDocument()
+    expect(screen.getByText(/打开过的影像会缓存在本机/)).toBeInTheDocument()
+  })
+
+  it('groups hundreds of ordered DICOM instances into one series trigger', () => {
+    records.push({
+      ...record('mri-series', 'MRI'),
+      images: Array.from({ length: 400 }, (_, i) => ({
+        id: `slice-${i}`, name: `slice-${i}.dcm`, mimeType: 'application/dicom',
+        relativePath: `series/one/slice-${i}.dcm`, dataUrl: '', sha256: `${i}`,
+      })),
+    })
+    render(<MemoryRouter><RecordsPage /></MemoryRouter>)
+    fireEvent.click(screen.getAllByRole('button', { name: /磁共振（MRI）/ })[0])
+    expect(screen.getAllByRole('button', { name: /查看 DICOM 影像/ })).toHaveLength(1)
+    expect(screen.getByText('400 张 DICOM 切片 · 点击查看')).toBeInTheDocument()
+  })
+
+  it('separates pathless legacy series while keeping folder grouping authoritative', () => {
+    records.push({
+      ...record('legacy-series', 'MRI'),
+      images: [
+        { id: 'a', name: '序列 1 · 影像 1.dcm', mimeType: 'application/dicom', dataUrl: '', sha256: 'a' },
+        { id: 'b', name: '序列 2 · 影像 1.dcm', mimeType: 'application/dicom', dataUrl: '', sha256: 'b' },
+        { id: 'c', name: '序列 1 · 影像 2.dcm', mimeType: 'application/dicom', dataUrl: '', sha256: 'c' },
+        { id: 'd', name: '序列 1 · 影像 3.dcm', relativePath: 'another-series/slice.dcm', mimeType: 'application/dicom', dataUrl: '', sha256: 'd' },
+        { id: 'e', name: '序列 2 · 影像 2.dcm', relativePath: 'another-series/next.dcm', mimeType: 'application/dicom', dataUrl: '', sha256: 'e' },
+      ],
+    })
+    render(<MemoryRouter><RecordsPage /></MemoryRouter>)
+    fireEvent.click(screen.getAllByRole('button', { name: /磁共振（MRI）/ })[0])
+    expect(screen.getAllByRole('button', { name: /查看 DICOM 影像/ })).toHaveLength(3)
+    expect(screen.getAllByText('2 张 DICOM 切片 · 点击查看')).toHaveLength(2)
+    expect(screen.getByRole('button', { name: '查看 DICOM 影像：序列 2 · 影像 1.dcm' })).toBeInTheDocument()
+  })
+
   it('opens a historical report from the trend without leaving a stale report detail', () => {
     records.push({
       ...record('old', '血常规'), sampleDate: '2025-01-21', summary: '历史报告结论',

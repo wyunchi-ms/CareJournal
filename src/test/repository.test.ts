@@ -136,6 +136,24 @@ describe('Android SQLite repository', () => {
     await expect(repository.list('syncTombstone')).resolves.toEqual([])
   })
 
+  it('queues local changes for cloud sync only when cloud sync is enabled', async () => {
+    const { LocalRepository } = await import('../db/repository')
+    const repository = new LocalRepository()
+    await repository.put('record', 'local-only', { id: 'local-only' })
+    await expect(repository.listCloudOutbox()).resolves.toEqual([])
+
+    repository.setCloudSyncEnabled(true)
+    await repository.put('record', 'record-1', { id: 'record-1', updatedAt: '2026-07-29T01:00:00.000Z' })
+    await expect(repository.listCloudOutbox()).resolves.toEqual([
+      expect.objectContaining({ id: 'record:record-1', kind: 'record', entityId: 'record-1' }),
+    ])
+
+    await repository.remove('record', 'record-1')
+    await expect(repository.listCloudOutbox()).resolves.toEqual([
+      expect.objectContaining({ id: 'record:record-1', deletedAt: expect.any(String) }),
+    ])
+  })
+
   it('reads image-heavy records one row per native bridge response', async () => {
     const { LocalRepository } = await import('../db/repository')
     database.set('record:first', JSON.stringify({ id: 'first', images: [{ dataUrl: 'data:image/jpeg;base64,large-image-1' }] }))

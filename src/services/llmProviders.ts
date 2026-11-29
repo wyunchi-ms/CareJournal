@@ -278,6 +278,7 @@ export function normalizeAppPreferences(value?: unknown): AppPreferences {
     darkMode: source.darkMode ?? DEFAULT_PREFERENCES.darkMode,
     chartIndicatorOrder: Array.isArray(source.chartIndicatorOrder) ? source.chartIndicatorOrder : DEFAULT_PREFERENCES.chartIndicatorOrder,
     chartPinnedIndicatorCodes: Array.isArray(source.chartPinnedIndicatorCodes) ? source.chartPinnedIndicatorCodes : DEFAULT_PREFERENCES.chartPinnedIndicatorCodes,
+    cloudSyncEnabled: source.cloudSyncEnabled === true,
   }
 }
 

@@ -9,10 +9,12 @@ const pdfMock = vi.hoisted(() => ({
   render: vi.fn(),
   cancel: vi.fn(),
 }))
+const previewMock = vi.hoisted(() => ({ resolvePreviewSource: vi.fn() }))
 
 vi.mock('../services/pdf', () => ({
   createPdfLoadingTask: pdfMock.createPdfLoadingTask,
 }))
+vi.mock('../services/previewSource', () => previewMock)
 
 beforeEach(() => {
   pdfMock.cancel.mockReset()
@@ -20,6 +22,7 @@ beforeEach(() => {
   pdfMock.getPage.mockReset()
   pdfMock.render.mockReset()
   pdfMock.createPdfLoadingTask.mockReset()
+  previewMock.resolvePreviewSource.mockReset()
   pdfMock.render.mockReturnValue({ promise: Promise.resolve(), cancel: pdfMock.cancel })
   pdfMock.getPage.mockResolvedValue({
     getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale }),
@@ -56,5 +59,19 @@ describe('PDF preview', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '关闭 PDF 预览' }))
     expect(screen.queryByRole('dialog', { name: 'PDF 预览' })).not.toBeInTheDocument()
+  })
+
+  it('downloads a cloud PDF only when opened', async () => {
+    previewMock.resolvePreviewSource.mockResolvedValueOnce('data:application/pdf;base64,cloud')
+    render(<PdfPreview
+      src=""
+      image={{ id: 'asset-1', assetId: `sha256:${'a'.repeat(64)}`, name: 'MRI-report.pdf', mimeType: 'application/pdf', dataUrl: '', sha256: 'a'.repeat(64) }}
+      name="MRI-report.pdf"
+    />)
+
+    expect(previewMock.resolvePreviewSource).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '预览 PDF：MRI-report.pdf' }))
+    await waitFor(() => expect(screen.getByText('第 1 / 2 页')).toBeInTheDocument())
+    expect(previewMock.resolvePreviewSource).toHaveBeenCalledOnce()
   })
 })

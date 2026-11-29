@@ -8,6 +8,9 @@
 /.gradle-local/
 /.android/
 /.tmp/
+azure-sync/node_modules/
+azure-sync/dist/
+azure-sync/local.settings.json
 /.idea/
 /android/app/build/
 /android/build/

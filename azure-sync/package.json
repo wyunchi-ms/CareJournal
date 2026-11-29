@@ -1,0 +1,21 @@
+{
+  "name": "carejournal-azure-sync",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "main": "dist/functions/*.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "func start --javascript"
+  },
+  "dependencies": {
+    "@azure/data-tables": "^13.3.0",
+    "@azure/functions": "^4.7.2",
+    "@azure/identity": "^4.5.0",
+    "@azure/storage-blob": "^12.27.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "typescript": "~5.9.3"
+  }
+}

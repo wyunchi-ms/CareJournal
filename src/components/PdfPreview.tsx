@@ -2,7 +2,9 @@ import { ChevronLeft, ChevronRight, FileText, Maximize2, Minus, Plus, RotateCcw,
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/types/src/display/api'
+import type { StoredImage } from '../types'
 import { createPdfLoadingTask } from '../services/pdf'
+import { resolvePreviewSource } from '../services/previewSource'
 import { isTopModal, registerModal, unregisterModal } from './modalStack'
 
 const MIN_ZOOM = .75
@@ -14,9 +16,10 @@ interface PdfPreviewProps {
   name: string
   className?: string
   description?: string
+  image?: StoredImage
 }
 
-export function PdfPreview({ src, name, className = '', description }: PdfPreviewProps) {
+export function PdfPreview({ src, name, className = '', description, image }: PdfPreviewProps) {
   const [open, setOpen] = useState(false)
   const [pdfDocument, setPdfDocument] = useState<PDFDocumentProxy | null>(null)
   const [pageNumber, setPageNumber] = useState(1)
@@ -70,7 +73,11 @@ export function PdfPreview({ src, name, className = '', description }: PdfPrevie
     if (!open) return
     let cancelled = false
     let loadingTask: Awaited<ReturnType<typeof createPdfLoadingTask>> | null = null
-    void createPdfLoadingTask(src)
+    void (async () => {
+      const source = src || (image ? await resolvePreviewSource(image) : '')
+      if (!source) throw new Error('PDF 内容不可用，请连接云端或重新导入原文件')
+      return createPdfLoadingTask(source)
+    })()
       .then((task) => {
         loadingTask = task
         return task.promise
@@ -90,7 +97,7 @@ export function PdfPreview({ src, name, className = '', description }: PdfPrevie
       cancelled = true
       if (loadingTask) void loadingTask.destroy()
     }
-  }, [open, src])
+  }, [image, open, src])
 
   useEffect(() => {
     if (!open || !pdfDocument) return

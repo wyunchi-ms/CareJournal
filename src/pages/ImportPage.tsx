@@ -9,10 +9,10 @@ import { SwipeableListItem } from '../components/SwipeableListItem'
 import { canImportAndroidFolder, folderSourceToStoredImage, materializeStoredImage, pickAndroidImageFolder } from '../services/folderImport'
 import { persistStoredImage } from '../services/imageStorage'
 import { isLlmConfigured } from '../services/llmProviders'
-import { prepareImage, preparePdf } from '../services/images'
+import { prepareDicom, prepareImage, preparePdf } from '../services/images'
 import { storedImageSource } from '../services/imageStorage'
 import { useApp } from '../store/AppContext'
-import type { OcrQueueItem } from '../types'
+import { newId, type ExamRecord, type OcrQueueItem, type StoredImage } from '../types'
 
 interface PreparationProgress {
   done: number
@@ -40,6 +40,10 @@ function isImageFile(file: File) {
 
 function isPdfFile(file: File) {
   return file.type === 'application/pdf' || /\.pdf$/i.test(file.name)
+}
+
+function isDicomFile(file: File) {
+  return file.type.toLowerCase().includes('dicom') || /\.(?:dcm|dicom)$/i.test(file.name)
 }
 
 function QueueRow({
@@ -140,10 +144,12 @@ export function ImportPage() {
     enqueueOcrImage,
     retryAllFailedOcrJobs,
     removeOcrJob,
+    saveRecord,
   } = useApp()
   const inputRef = useRef<HTMLInputElement>(null)
   const directoryRef = useRef<HTMLInputElement>(null)
   const cameraRef = useRef<HTMLInputElement>(null)
+  const mriInputRef = useRef<HTMLInputElement>(null)
   const showWebDirectoryImport = !Capacitor.isNativePlatform()
   const showAndroidDirectoryImport = canImportAndroidFolder()
   const [preparing, setPreparing] = useState<PreparationProgress | null>(null)
@@ -154,6 +160,14 @@ export function ImportPage() {
   const [deletingJobIds, setDeletingJobIds] = useState<string[]>([])
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deleteError, setDeleteError] = useState('')
+  const [mriImages, setMriImages] = useState<StoredImage[]>([])
+  const [mriDate, setMriDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [mriHospital, setMriHospital] = useState('')
+  const [mriSummary, setMriSummary] = useState('')
+  const [mriBusy, setMriBusy] = useState(false)
+  const [mriSaving, setMriSaving] = useState(false)
+  const [mriMessage, setMriMessage] = useState('')
+  const [mriError, setMriError] = useState('')
   const llmConfigured = isLlmConfigured(preferences.llm)
   const activeCount = ocrQueueStats.queued + ocrQueueStats.processing
   const busy = scanning || Boolean(preparing)
@@ -210,9 +224,78 @@ export function ImportPage() {
         setPreparing({ ...progress })
       }
     }
-
     setMessage(`已加入 ${progress.added} 个文件${progress.skipped ? `，跳过 ${progress.skipped} 个重复文件` : ''}${ignored ? `，忽略 ${ignored} 个不支持的文件` : ''}${progress.failed ? `，${progress.failed} 个文件读取失败` : ''}。队列将在后台继续处理。`)
     setPreparing(null)
+  }
+
+  async function selectMriFiles(files: FileList | null) {
+    if (!files?.length) return
+    const allFiles = Array.from(files)
+    const selected = allFiles.filter((file) => isDicomFile(file) || isPdfFile(file) || isImageFile(file))
+    const ignored = allFiles.length - selected.length
+    if (!selected.length) {
+      setMriMessage('所选位置中没有可导入的 DICOM、图片或 PDF 文件。')
+      return
+    }
+
+    setMriBusy(true)
+    setMriMessage('')
+    setMriError('')
+    const added: StoredImage[] = []
+    const failures: string[] = []
+    for (const file of selected) {
+      try {
+        const prepared = isDicomFile(file)
+          ? await prepareDicom(file)
+          : isPdfFile(file)
+            ? await preparePdf(file)
+            : await prepareImage(file)
+        added.push(await persistStoredImage(prepared))
+      } catch (error) {
+        failures.push(`${file.name}: ${error instanceof Error ? error.message : '读取失败'}`)
+      }
+    }
+    setMriImages((current) => [...current, ...added])
+    setMriMessage(`已准备 ${added.length} 个文件${ignored ? `，忽略 ${ignored} 个不支持的文件` : ''}${failures.length ? `；${failures.join('；')}` : ''}`)
+    setMriBusy(false)
+  }
+
+  async function saveMriRecord() {
+    if (!mriImages.length) {
+      setMriError('请先选择 MRI 原始影像或检查报告')
+      return
+    }
+    setMriSaving(true)
+    setMriError('')
+    const now = new Date().toISOString()
+    const id = newId()
+    const record: ExamRecord = {
+      id,
+      reportType: '核磁检查',
+      normalizedReportType: '核磁检查',
+      sampleDate: mriDate,
+      ...(mriHospital.trim() ? { hospital: mriHospital.trim() } : {}),
+      ...(mriSummary.trim() ? { summary: mriSummary.trim() } : {}),
+      indicators: [],
+      images: mriImages,
+      linkedEventIds: [],
+      fingerprint: `mri-${id}`,
+      ocrStatus: 'not_requested',
+      ocrAttempts: 0,
+      createdAt: now,
+      updatedAt: now,
+    }
+    try {
+      await saveRecord(record)
+      setMriImages([])
+      setMriHospital('')
+      setMriSummary('')
+      setMriMessage('MRI 检查记录已保存到本地记录。')
+    } catch (error) {
+      setMriError(error instanceof Error ? error.message : '保存 MRI 检查记录失败')
+    } finally {
+      setMriSaving(false)
+    }
   }
 
   async function selectAndroidFolder() {
@@ -260,6 +343,38 @@ export function ImportPage() {
   return (
     <>
       <div className="import-layout">
+        <section className="upload-card card mri-upload-card" aria-labelledby="mri-upload-title">
+          <div className="section-heading">
+            <div><p className="eyebrow">原始医学影像</p><h2 id="mri-upload-title">导入 MRI 检查</h2></div>
+          </div>
+          <p className="muted-text">选择 DICOM 原始影像及其 PDF/图片报告，作为一条检查记录保存在本机；打开过的云端影像会缓存到本机。</p>
+          <input
+            ref={mriInputRef}
+            className="sr-only"
+            type="file"
+            accept=".dcm,.dicom,application/dicom,image/*,application/pdf,.pdf"
+            multiple
+            onChange={(event) => { void selectMriFiles(event.target.files); event.target.value = '' }}
+          />
+          <div className="source-actions">
+            <button type="button" className="button secondary" disabled={mriBusy || mriSaving} onClick={() => mriInputRef.current?.click()}><FileUp />选择 DICOM、图片或 PDF</button>
+            <span className="muted-text">{mriImages.length} 个文件已选</span>
+          </div>
+          <div className="mri-record-fields">
+            <label>检查日期<input type="date" value={mriDate} onChange={(event) => setMriDate(event.target.value)} /></label>
+            <label>医院（可选）<input value={mriHospital} onChange={(event) => setMriHospital(event.target.value)} /></label>
+            <label>备注（可选）<textarea rows={2} value={mriSummary} onChange={(event) => setMriSummary(event.target.value)} /></label>
+          </div>
+          {mriImages.length > 0 && <ul className="mri-file-list">{mriImages.map((image, index) => (
+            <li key={`${image.id}-${index}`}><span>{image.name}</span><small>{image.mimeType === 'application/dicom' ? 'DICOM 原始影像' : image.mimeType}</small><button type="button" className="text-button" aria-label={`移除 ${image.name}`} onClick={() => setMriImages((current) => current.filter((_, itemIndex) => itemIndex !== index))}>移除</button></li>
+          ))}</ul>}
+          {mriBusy && <p className="status-message" role="status"><span className="spinner" />正在读取并保存 MRI 文件…</p>}
+          {mriMessage && <p className="status-message" role="status">{mriMessage}</p>}
+          {mriError && <p className="form-error" role="alert">{mriError}</p>}
+          <button type="button" className="button primary" disabled={mriBusy || mriSaving || !mriImages.length} onClick={() => void saveMriRecord()}>
+            {mriSaving ? <span className="spinner" /> : <CheckCircle2 />}保存 MRI 检查记录
+          </button>
+        </section>
         <section className="upload-card card">
           <input ref={inputRef} className="sr-only" type="file" accept="image/*,application/pdf,.pdf" multiple onChange={(event) => { void selectFiles(event.target.files); event.target.value = '' }} />
           {showWebDirectoryImport && <input ref={directoryRef} className="sr-only" type="file" accept="image/*" multiple {...directoryInputAttributes} onChange={(event) => { void selectFiles(event.target.files); event.target.value = '' }} />}
