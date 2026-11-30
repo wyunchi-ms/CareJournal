@@ -1,0 +1,238 @@
+openapi: 3.1.0
+info:
+  title: CareJournal personal cloud sync
+  version: 1.0.0
+  description: |
+    Implement these API paths on your own HTTPS server. Users enter the server base URL
+    before /api/v1 in CareJournal. No Azure service is required. This protocol is for a
+    personal account; a multi-account implementation must isolate all data and URLs by
+    authenticated account, including journal sequence numbers and attachment access.
+
+    Browser clients send cross-origin requests without cookies. Allow the web app's
+    exact Origin on OPTIONS and actual responses (including errors); allow GET, POST,
+    OPTIONS and the Authorization and Content-Type headers. The payload and attachment
+    URLs must also allow cross-origin GET (and PUT for uploads) from that Origin.
+    Never put a long-lived storage credential in a response. Use scoped, expiring URLs.
+servers:
+  - url: /api/v1
+security:
+  - bearer: []
+paths:
+  /health:
+    get:
+      operationId: cloudHealth
+      security: []
+      responses:
+        '200':
+          description: The server implements protocol 1.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, protocol]
+                properties:
+                  status: { const: ok }
+                  protocol: { const: 1 }
+  /login:
+    post:
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string, minLength: 1 }
+                password: { type: string, minLength: 1, format: password }
+      responses:
+        '200':
+          description: An opaque bearer token, scoped to this account.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token]
+                properties:
+                  token: { type: string, minLength: 1 }
+                  expiresIn: { type: integer, minimum: 1, description: Lifetime in seconds. }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /sync:
+    get:
+      operationId: pullChanges
+      description: |
+        Return account journal changes with seq greater than cursor in strictly ascending
+        order. Never return an empty page while older changes are still available.
+        Live pointers contain a short-lived URL for the JSON payload; there is no
+        payload URL on a tombstone. Payload URLs must not require the API bearer token.
+      parameters:
+        - in: query
+          name: cursor
+          schema: { type: integer, minimum: 0, default: 0 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 500, default: 200 }
+      responses:
+        '200':
+          description: A page of changes and the journal head.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [changes, serverCursor, hasMore]
+                properties:
+                  changes:
+                    type: array
+                    items: { $ref: '#/components/schemas/ChangePointer' }
+                  serverCursor: { type: integer, minimum: 0 }
+                  hasMore: { type: boolean }
+        '401': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: pushChanges
+      description: |
+        Persist each accepted change and its journal pointer before acknowledging it.
+        Retries of the same (deviceId, opId) return the original sequence without
+        creating a duplicate change. Preserve payload properties you do not recognize.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId, changes]
+              properties:
+                deviceId: { $ref: '#/components/schemas/Id' }
+                changes:
+                  type: array
+                  maxItems: 100
+                  items: { $ref: '#/components/schemas/Change' }
+      responses:
+        '200':
+          description: Durable acknowledgements for the submitted operations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [committed]
+                properties:
+                  committed:
+                    type: array
+                    items:
+                      type: object
+                      required: [opId, seq]
+                      properties:
+                        opId: { $ref: '#/components/schemas/Id' }
+                        seq: { type: integer, minimum: 1 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+  /blobs/upload:
+    post:
+      operationId: prepareAssetUpload
+      description: |
+        Return an HTTPS URL scoped to writing the specified attachment. Protocol 1
+        clients use Azure-compatible block semantics even on other storage services:
+        PUT to url with comp=block and blockid=<base64 ID> sends raw bytes.
+        PUT with comp=blocklist sends an XML BlockList with ordered Latest elements
+        and the attachment MIME in x-ms-blob-content-type. Commit exactly those
+        blocks as the object's original bytes, atomically, before returning success.
+        Accept a previously uploaded block ID on retry. For browser transfers, allow
+        PUT, content-type, x-ms-version, and x-ms-blob-content-type in CORS.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [assetId, mimeType]
+              properties:
+                assetId: { $ref: '#/components/schemas/AssetId' }
+                mimeType: { type: string, example: application/dicom }
+      responses:
+        '200': { $ref: '#/components/responses/AssetUrl' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+  /blobs/{assetId}:
+    get:
+      operationId: prepareAssetDownload
+      description: Return a scoped URL that serves the original bytes with the correct Content-Type.
+      parameters:
+        - in: path
+          name: assetId
+          required: true
+          schema: { $ref: '#/components/schemas/AssetId' }
+      responses:
+        '200': { $ref: '#/components/responses/AssetUrl' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  responses:
+    Error:
+      description: Request failed.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: { type: string }
+    AssetUrl:
+      description: A temporary URL for the requested attachment.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [url]
+            properties:
+              url: { type: string, format: uri }
+              blobName: { type: string }
+  schemas:
+    Id: { type: string, pattern: '^[a-zA-Z0-9:_-]{1,220}$' }
+    AssetId: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+    Kind:
+      type: string
+      enum: [event, chemotherapyTemplate, record, pin, reimbursementPlan, asset]
+    EntityPayload:
+      type: object
+      required: [id]
+      description: |
+        An opaque CareJournal entity. Its id must equal the journal id. The reference
+        models are in src/types.ts. Do not retain client-local file paths or use
+        embedded Base64 in place of attachment objects.
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+      additionalProperties: true
+    Change:
+      type: object
+      required: [opId, kind, id, updatedAt]
+      properties:
+        opId: { $ref: '#/components/schemas/Id' }
+        kind: { $ref: '#/components/schemas/Kind' }
+        id: { $ref: '#/components/schemas/Id' }
+        updatedAt: { type: string, format: date-time }
+        deletedAt: { type: string, format: date-time }
+        payload: { $ref: '#/components/schemas/EntityPayload' }
+      oneOf:
+        - required: [deletedAt]
+          not: { required: [payload] }
+        - required: [payload]
+          not: { required: [deletedAt] }
+    ChangePointer:
+      type: object
+      required: [seq, kind, id, deleted, updatedAt]
+      properties:
+        seq: { type: integer, minimum: 1 }
+        kind: { $ref: '#/components/schemas/Kind' }
+        id: { $ref: '#/components/schemas/Id' }
+        updatedAt: { type: string, format: date-time, description: For tombstones this is the deletion time. }
+        deleted: { type: boolean }
+        payloadUrl: { type: string, format: uri }
+      if:
+        properties:
+          deleted: { const: false }
+      then:
+        required: [payloadUrl]

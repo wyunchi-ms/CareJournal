@@ -16,6 +16,7 @@ import { TreatmentTimelinePage } from './pages/TreatmentTimelinePage'
 import { PrivacyPage } from './pages/PrivacyPage'
 import { addHarmonyEventListener, getHarmonyBridge, isHarmonyPlatform } from './platform/harmonyBridge'
 import { LocaleSetup } from './components/LocaleSetup'
+import { getBrowserCloudProfile } from './services/browserCloudProfile'
 
 const navItems = [
   { path: '/chemotherapy-templates', label: '方案', icon: Pill },
@@ -211,7 +212,7 @@ export default function App({ lanSyncPanel }: { lanSyncPanel?: ReactNode }) {
             <Route path="/import" element={<ImportPage />} />
             <Route path="/reimbursement" element={<ReimbursementPage />} />
             <Route path="/charts" element={<ChartsPage />} />
-            <Route path="/settings" element={<SettingsPage lanSyncManagedGlobally={Boolean(lanSyncPanel)} />} />
+            <Route path="/settings" element={<SettingsPage lanSyncManagedGlobally={Boolean(lanSyncPanel || getBrowserCloudProfile())} />} />
             <Route path="/privacy" element={<PrivacyPage />} />
             <Route path="*" element={<Navigate to="/calendar" replace />} />
           </Routes>

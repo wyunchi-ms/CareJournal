@@ -60,6 +60,10 @@ export class CareJournalBridge {
     return this.entities.list(kind);
   }
 
+  getEntity(kind: string, id: string): Promise<string> {
+    return this.entities.get(kind, id);
+  }
+
   putEntity(kind: string, id: string, updatedAt: string, payload: string): Promise<void> {
     return this.entities.put(kind, id, updatedAt, payload);
   }

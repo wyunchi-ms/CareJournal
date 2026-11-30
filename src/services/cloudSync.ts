@@ -9,6 +9,7 @@ import type {
   LanSyncSnapshot,
   MediaAsset,
   ReimbursementPlan,
+  StoredImage,
   SyncTombstone,
   TreatmentEvent,
 } from '../types'
@@ -17,6 +18,9 @@ import { materializeStoredImage } from './folderImport'
 import { persistStoredImage } from './imageStorage'
 import { mergeLanSyncSnapshot } from './lanSync'
 import { getSecureCloudCredentials } from './secureCloudCredentials'
+import { getBrowserCloudProfile, getBrowserCloudToken, lockBrowserCloud, resumeBrowserCloud } from './browserCloudProfile'
+import { normalizedEndpoint } from './cloudEndpoint'
+import { isDicomImage } from './dicomImage'
 
 interface CloudCredentials {
   endpoint: string
@@ -54,25 +58,24 @@ interface SyncBatchResult {
   committed: Array<{ opId: string; seq: number }>
 }
 
+export interface CloudSyncProgress {
+  message: string
+  detail?: string
+  count?: { done: number; total: number }
+}
+
+type ReportCloudProgress = (progress: CloudSyncProgress) => void
+
 const BASE64_BYTES_PER_BLOCK = 8 * 1024 * 1024
 const PUSH_BATCH_SIZE = 50
 const PULL_BATCH_SIZE = 100
-
-function normalizedEndpoint(endpoint: string) {
-  let url: URL
-  try {
-    url = new URL(endpoint.trim())
-  } catch {
-    throw new Error('请输入有效的云同步服务器地址')
-  }
-  if (url.protocol !== 'https:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
-    throw new Error('云同步服务器必须使用 HTTPS')
-  }
-  return url.toString().replace(/\/+$/, '')
-}
+export const DICOM_READ_CONCURRENCY = 4
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetchHarmonyCloud(url, init)
+  return responseJson<T>(await fetchHarmonyCloud(url, init))
+}
+
+async function responseJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const body = await response.json().catch(() => undefined) as { error?: string } | undefined
     throw new Error(body?.error || `云同步请求失败（HTTP ${response.status}）`)
@@ -94,16 +97,64 @@ export async function testCloudConnection(credentials: CloudCredentials) {
   await login({ ...credentials, endpoint })
 }
 
+async function cloudSession(onConnect?: () => void) {
+  const browserProfile = getBrowserCloudProfile()
+  if (browserProfile) {
+    const token = await resumeBrowserCloud()
+    if (!token) throw new Error('请在「个人云同步」登录后再访问云端')
+    return { endpoint: browserProfile.endpoint, token }
+  }
+  const raw = await getSecureCloudCredentials()
+  if (!raw) throw new Error('请先配置云同步服务器')
+  let credentials: CloudCredentials
+  try {
+    credentials = JSON.parse(raw) as CloudCredentials
+  } catch {
+    throw new Error('云同步服务器配置无效，请重新保存')
+  }
+  const endpoint = normalizedEndpoint(credentials.endpoint)
+  onConnect?.()
+  const { token } = await login({ ...credentials, endpoint })
+  return { endpoint, token }
+}
+
+type CloudAssetSession = () => ReturnType<typeof cloudSession>
+
+export function createCloudAssetSession(initial?: Awaited<ReturnType<typeof cloudSession>>): CloudAssetSession {
+  let session = initial && Promise.resolve(initial)
+  return () => getBrowserCloudProfile()
+    ? cloudSession()
+    : session ??= cloudSession().catch((error) => {
+      session = undefined
+      throw error
+    })
+}
+
 async function authenticatedJson<T>(endpoint: string, token: string, path: string, init?: RequestInit) {
-  return requestJson<T>(`${endpoint}/api/v1/${path}`, {
+  const browser = Boolean(getBrowserCloudProfile())
+  const send = (accessToken: string) => fetchHarmonyCloud(`${endpoint}/api/v1/${path}`, {
     cache: 'no-store',
+    ...(browser ? { credentials: 'omit', redirect: 'error' } : {}),
     ...init,
     headers: {
-      authorization: `Bearer ${token}`,
+      authorization: `Bearer ${accessToken}`,
       ...(init?.body ? { 'content-type': 'application/json' } : {}),
       ...init?.headers,
     },
   })
+  const response = await send(token)
+  if (browser && response.status === 401) {
+    if (getBrowserCloudToken() === token) lockBrowserCloud()
+    const renewed = await resumeBrowserCloud()
+    if (renewed) {
+      const retry = await send(renewed)
+      if (retry.status !== 401) return responseJson<T>(retry)
+      if (getBrowserCloudToken() === renewed) lockBrowserCloud()
+      throw new Error('服务器不接受续登后的凭据，请检查云同步账号')
+    }
+    throw new Error('云同步登录已过期，请重新登录')
+  }
+  return responseJson<T>(response)
 }
 
 function base64ImageBytes(dataUrl: string) {
@@ -123,12 +174,15 @@ async function uploadAsset(
   token: string,
   asset: MediaAsset,
   dataUrl: string,
+  onBlocks: (done: number, total: number) => void,
 ) {
   const { url } = await authenticatedJson<{ url: string }>(endpoint, token, 'blobs/upload', {
     method: 'POST',
     body: JSON.stringify({ assetId: asset.id, mimeType: asset.mimeType }),
   })
   const payload = base64ImageBytes(dataUrl)
+  const totalBlocks = Math.ceil(payload.length / BASE64_BYTES_PER_BLOCK)
+  if (totalBlocks) onBlocks(0, totalBlocks)
   const blockIds: string[] = []
   for (let offset = 0, index = 0; offset < payload.length; offset += BASE64_BYTES_PER_BLOCK, index += 1) {
     const chunk = payload.slice(offset, Math.min(payload.length, offset + BASE64_BYTES_PER_BLOCK))
@@ -145,6 +199,7 @@ async function uploadAsset(
     })
     if (!response.ok) throw new Error(`核磁/报告素材上传失败（HTTP ${response.status}），可安全重试`)
     blockIds.push(blockId)
+    onBlocks(blockIds.length, totalBlocks)
   }
   if (blockIds.length === 0) throw new Error('不能上传空素材')
   const list = blockIds.map((id) => `<Latest>${id}</Latest>`).join('')
@@ -178,6 +233,7 @@ async function makeOutboxChange(
   endpoint: string,
   token: string,
   change: CloudOutboxChange,
+  onBlocks: (done: number, total: number) => void,
 ) {
   let payload = change.payload
   if (!change.deletedAt && change.kind === 'asset') {
@@ -189,7 +245,7 @@ async function makeOutboxChange(
     if (!materialized.dataUrl) {
       throw new Error(`素材“${asset.name}”在本机不可用，无法上传云端`)
     }
-    await uploadAsset(endpoint, token, asset, materialized.dataUrl)
+    await uploadAsset(endpoint, token, asset, materialized.dataUrl, onBlocks)
     payload = {
       ...asset,
       dataUrl: '',
@@ -217,7 +273,7 @@ async function digestHex(value: string) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-async function seedInitialOutbox() {
+async function seedInitialOutbox(report: ReportCloudProgress) {
   const [events, templates, records, pins, plans, assets] = await Promise.all([
     repository.list<TreatmentEvent>('event'),
     repository.list<ChemotherapyTemplate>('chemotherapyTemplate'),
@@ -235,19 +291,30 @@ async function seedInitialOutbox() {
     ['asset', assets],
   ]
   const existing = new Set((await repository.listCloudOutbox()).map((item) => item.id))
+  const total = collections.reduce((sum, [, entries]) => sum + entries.length, 0)
+  let done = 0
+  const show = () => report({
+    message: '正在整理本机数据',
+    detail: `已检查 ${done} / ${total} 项`,
+    ...(total > 0 && { count: { done, total } }),
+  })
+  show()
   for (const [kind, entries] of collections) {
     for (const entry of entries) {
       const id = `${kind}:${entry.id}`
-      if (existing.has(id)) continue
-      const updatedAt = entry.updatedAt ?? entry.createdAt ?? new Date().toISOString()
-      await repository.put('cloudOutbox', id, {
-        id,
-        kind,
-        entityId: entry.id,
-        updatedAt,
-        payload: entry,
-      })
-      existing.add(id)
+      if (!existing.has(id)) {
+        const updatedAt = entry.updatedAt ?? entry.createdAt ?? new Date().toISOString()
+        await repository.put('cloudOutbox', id, {
+          id,
+          kind,
+          entityId: entry.id,
+          updatedAt,
+          payload: entry,
+        })
+        existing.add(id)
+      }
+      done += 1
+      if (done % 10 === 0 || done === total) show()
     }
   }
 }
@@ -261,14 +328,28 @@ async function syncDeviceId() {
   return state
 }
 
-async function pushOutbox(endpoint: string, token: string, deviceId: string) {
+async function pushOutbox(endpoint: string, token: string, deviceId: string, report: ReportCloudProgress, previouslySent = 0) {
   let total = 0
   while (true) {
     const changes = await repository.listCloudOutbox()
     if (!changes.length) break
     const batch = changes.slice(0, PUSH_BATCH_SIZE)
     const wireChanges = []
-    for (const change of batch) wireChanges.push(await makeOutboxChange(endpoint, token, change))
+    const sent = previouslySent + total
+    const queued = sent + changes.length
+    for (const [index, change] of batch.entries()) {
+      const current = `正在处理第 ${sent + index + 1} 项，共 ${queued} 项；已提交 ${sent} 项`
+      const attachment = change.kind === 'asset' && !change.deletedAt
+      report({ message: attachment ? '正在读取并准备上传附件' : '正在准备上传本机变更', detail: current })
+      wireChanges.push(await makeOutboxChange(endpoint, token, change, (done, total) => {
+        report({
+          message: done === total ? '正在确认附件已保存' : '正在上传附件',
+          detail: `${current} · 已上传 ${done} / ${total} 个分块`,
+          count: { done, total },
+        })
+      }))
+    }
+    report({ message: '正在向服务器提交本批变更', detail: `本批 ${batch.length} 项；已提交 ${sent} / ${queued} 项` })
     const result = await authenticatedJson<SyncBatchResult>(endpoint, token, 'sync', {
       method: 'POST',
       body: JSON.stringify({ deviceId, changes: wireChanges }),
@@ -284,6 +365,7 @@ async function pushOutbox(endpoint: string, token: string, deviceId: string) {
       }
     }
     total += result.committed.length
+    report({ message: '已提交本批变更', detail: `本次已提交 ${previouslySent + total} 项` })
   }
   return total
 }
@@ -308,12 +390,14 @@ async function pullPages(
   token: string,
   state: CloudState,
   mergeSnapshot: (snapshot: LanSyncSnapshot) => Promise<unknown>,
-  onPhase: (phase: string) => void = () => undefined,
+  onPhase: (phase: string) => void,
+  report: ReportCloudProgress,
 ) {
   let cursor = state.cursor
   let total = 0
   while (true) {
     onPhase(`获取云端索引（${cursor}）`)
+    report({ message: '正在获取云端变更列表', detail: `已合并 ${total} 项` })
     const page = await authenticatedJson<{
       changes: CloudPointer[]
       serverCursor: number
@@ -335,6 +419,12 @@ async function pullPages(
     }
     const pageChanges = page.changes.sort((a, b) => a.seq - b.seq)
     onPhase(`下载云端条目（${cursor}）`)
+    const showDownload = (done: number) => report({
+      message: '正在下载本批云端条目',
+      detail: `本批已读取 ${done} / ${pageChanges.length} 项；已合并 ${total} 项`,
+      count: { done, total: pageChanges.length },
+    })
+    showDownload(0)
     for (let index = 0; index < pageChanges.length; index += 8) {
       const chunk = pageChanges.slice(index, index + 8)
       const payloads = await Promise.all(chunk.map(async (change) => {
@@ -354,6 +444,7 @@ async function pullPages(
           })
           continue
         }
+        showDownload(index + chunk.length)
         const value = payload as { id?: string }
         if (!value || value.id !== change.id) throw new Error('云端记录标识不匹配')
         switch (change.kind) {
@@ -380,6 +471,7 @@ async function pullPages(
     snapshot.assets = [...byKind.asset.values()]
     snapshot.tombstones = [...tombstones.values()]
     onPhase(`合并云端条目（${cursor}）`)
+    report({ message: '正在合并到本机', detail: `本批 ${pageChanges.length} 项；已合并 ${total} 项` })
     await mergeSnapshot(snapshot)
     if (state.recoveringLegacy) {
       const outbox = await repository.listCloudOutbox()
@@ -396,6 +488,7 @@ async function pullPages(
     }
     cursor = pageChanges.at(-1)!.seq
     onPhase(`保存同步进度（${cursor}）`)
+    report({ message: '正在保存同步进度', detail: `已合并 ${total + pageChanges.length} 项` })
     await repository.setCloudSyncState({ ...state, cursor })
     total += pageChanges.length
     if (!page.hasMore) break
@@ -405,40 +498,54 @@ async function pullPages(
 
 export async function synchronizeCloud(
   mergeSnapshot: (snapshot: LanSyncSnapshot) => Promise<unknown> = (snapshot) => mergeLanSyncSnapshot(snapshot, { fromCloud: true }),
+  report: ReportCloudProgress = () => undefined,
 ) {
-  if (Capacitor.getPlatform() !== 'android' && !isHarmonyPlatform()) {
-    throw new Error('云同步目前仅支持 Android 与鸿蒙')
+  const browserProfile = getBrowserCloudProfile()
+  if (browserProfile && navigator.locks) {
+    const key = JSON.stringify([browserProfile.endpoint, browserProfile.username])
+    return navigator.locks.request(`carejournal-sync:${key}`, { ifAvailable: true }, (lock) => {
+      if (!lock) throw new Error('此档案正在另一个标签页同步')
+      return synchronizeCloudOnce(mergeSnapshot, report)
+    })
+  }
+  return synchronizeCloudOnce(mergeSnapshot, report)
+}
+
+async function synchronizeCloudOnce(
+  mergeSnapshot: (snapshot: LanSyncSnapshot) => Promise<unknown>,
+  report: ReportCloudProgress,
+) {
+  if (!getBrowserCloudProfile() && Capacitor.getPlatform() !== 'android' && !isHarmonyPlatform()) {
+    throw new Error('云同步目前支持 Android、鸿蒙和网页版')
   }
   let phase = '读取配置'
   try {
-    const raw = await getSecureCloudCredentials()
-    if (!raw) throw new Error('请先配置云同步服务器')
-    let credentials: CloudCredentials
-    try {
-      credentials = JSON.parse(raw) as CloudCredentials
-    } catch {
-      throw new Error('云同步服务器配置无效，请重新保存')
-    }
-    const endpoint = normalizedEndpoint(credentials.endpoint)
-    phase = '登录'
-    const { token } = await login({ ...credentials, endpoint })
+    report({ message: '正在读取同步配置' })
+    const session = await cloudSession(() => {
+      phase = '登录'
+      report({ message: '正在连接个人服务器' })
+    })
+    const { endpoint, token } = session
     phase = '初始化本机数据'
+    report({ message: '正在检查本机同步状态' })
     let state = await syncDeviceId()
     if (state.cloudMergeVersion !== 2) {
       phase = '检查旧版待上传变更'
+      report({ message: '正在核对旧版待上传变更' })
       const pending = state.bootstrapped ? await repository.listCloudOutbox() : []
       state = { ...state, cursor: 0, cloudMergeVersion: 2, recoveringLegacy: pending.length > 0 }
       await repository.setCloudSyncState(state)
     }
     if (!state.bootstrapped) {
-      await seedInitialOutbox()
+      await seedInitialOutbox(report)
       state = { ...state, bootstrapped: true }
       await repository.setCloudSyncState(state)
     }
     phase = '上传本机变更'
-    const sent = state.recoveringLegacy ? 0 : await pushOutbox(endpoint, token, state.deviceId)
+    if (!state.recoveringLegacy) report({ message: '正在检查待上传变更' })
+    const sent = state.recoveringLegacy ? 0 : await pushOutbox(endpoint, token, state.deviceId, report)
     phase = '拉取云端变更'
-    const pulled = await pullPages(endpoint, token, state, mergeSnapshot, (step) => { phase = step })
+    const pulled = await pullPages(endpoint, token, state, mergeSnapshot, (step) => { phase = step }, report)
     if (state.recoveringLegacy) {
       const pending = await repository.listCloudOutbox()
       if (pending.some((item) => item.kind === 'asset' && (item.deletedAt || (item.payload as MediaAsset | undefined)?.pendingSync))) {
@@ -448,8 +555,11 @@ export async function synchronizeCloud(
       await repository.setCloudSyncState(state)
     }
     phase = '提交合并变更'
-    const mergedSent = await pushOutbox(endpoint, token, state.deviceId)
-    return { sent: sent + mergedSent, received: pulled.received, cursor: pulled.cursor }
+    report({ message: '正在检查合并后的待提交变更', detail: `已提交 ${sent} 项，已合并 ${pulled.received} 项` })
+    const mergedSent = await pushOutbox(endpoint, token, state.deviceId, report, sent)
+    phase = '下载 DICOM 原图'
+    const dicom = await cacheReferencedDicom(createCloudAssetSession(session), report)
+    return { sent: sent + mergedSent, received: pulled.received, cursor: pulled.cursor, dicom }
   } catch (error) {
     if (!isHarmonyPlatform()) throw error
     if (error instanceof Error && error.message.startsWith('旧版同步仍有无法核对的素材')) throw error
@@ -462,22 +572,9 @@ export async function synchronizeCloud(
   }
 }
 
-export async function downloadCloudAsset(assetId: string) {
+async function fetchCloudAsset(assetId: string, session: CloudAssetSession) {
   if (!/^sha256:[a-f0-9]{64}$/.test(assetId)) throw new Error('无效的云端素材标识')
-  const [cachedAsset] = (await repository.list<MediaAsset>('asset')).filter((item) => item.id === assetId)
-  if (cachedAsset && !cachedAsset.pendingSync) {
-    try {
-      const local = await materializeStoredImage(cachedAsset)
-      if (local.dataUrl) return local
-    } catch {
-      // The reference can outlive a removed local file; fetch its cloud copy below.
-    }
-  }
-  const raw = await getSecureCloudCredentials()
-  if (!raw) throw new Error('请先配置云同步服务器')
-  const credentials = JSON.parse(raw) as CloudCredentials
-  const endpoint = normalizedEndpoint(credentials.endpoint)
-  const { token } = await login({ ...credentials, endpoint })
+  const { endpoint, token } = await session()
   const result = await authenticatedJson<{ url: string }>(
     endpoint,
     token,
@@ -485,23 +582,121 @@ export async function downloadCloudAsset(assetId: string) {
   )
   const response = await fetchHarmonyCloud(result.url)
   if (!response.ok) throw new Error(`下载云端影像失败（HTTP ${response.status}）`)
-  const downloaded = await response.blob()
-  const blob = downloaded.type || !cachedAsset
-    ? downloaded
-    : new Blob([downloaded], { type: cachedAsset.mimeType })
-  const dataUrl = await new Promise<string>((resolve, reject) => {
+  return response
+}
+
+function blobDataUrl(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('无法读取下载素材'))
     reader.onerror = () => reject(new Error('无法读取下载素材'))
     reader.readAsDataURL(blob)
   })
-  const [asset] = await repository.list<MediaAsset>('asset')
-    .then((items) => items.filter((item) => item.id === assetId))
+}
+
+async function persistCloudAsset(assetId: string, blob: Blob) {
+  if (!blob.size) throw new Error('云端影像文件为空')
+  const asset = await repository.get<MediaAsset>('asset', assetId)
   if (!asset) throw new Error('本地找不到对应的影像记录')
-  const stored = await persistStoredImage({ ...asset, dataUrl })
+  const dataUrl = await blobDataUrl(blob.slice(0, blob.size, asset.mimeType))
+  const stored = await persistStoredImage({ ...asset, dataUrl, storagePath: undefined, localUri: undefined })
   const durable = { ...asset, ...stored, id: asset.id }
   delete durable.pendingSync
-  await repository.put('asset', assetId, durable)
-  await repository.removeCloudOutbox(`asset:${assetId}`)
-  return materializeStoredImage(durable)
+  await repository.cacheAsset(assetId, durable)
+  return { ...durable, dataUrl }
+}
+
+async function localAsset(image?: StoredImage) {
+  if (!image) return undefined
+  if (image.dataUrl) return image
+  if (!image.storagePath && !image.localUri && !image.sourceUri) return undefined
+  try {
+    const local = await materializeStoredImage(image)
+    return local.dataUrl ? local : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export async function downloadCloudAsset(assetId: string) {
+  const asset = await repository.get<MediaAsset>('asset', assetId)
+  const local = await localAsset(asset)
+  if (local) return local
+  const cached = await repository.getDicomFile(assetId)
+  if (cached && asset) return { ...asset, dataUrl: await blobDataUrl(cached) }
+  const response = await fetchCloudAsset(assetId, createCloudAssetSession())
+  return persistCloudAsset(assetId, await response.blob())
+}
+
+function dicomBlob(dataUrl: string) {
+  const bytes = Uint8Array.from(atob(base64ImageBytes(dataUrl)), (character) => character.charCodeAt(0))
+  if (!bytes.length) throw new Error('DICOM 文件为空')
+  return new Blob([bytes], { type: 'application/dicom' })
+}
+
+const dicomDownloads = new Map<string, Promise<{ blob: Blob; cached: boolean }>>()
+
+async function resolveDicom(image: StoredImage, session: CloudAssetSession) {
+  const local = await localAsset(image)
+  if (local) return { blob: dicomBlob(local.dataUrl), cached: true }
+  const id = image.assetId
+  if (!id) throw new Error('DICOM 内容不可用，请重新导入原文件')
+  const pending = dicomDownloads.get(id)
+  if (pending) return pending
+  const work = (async () => {
+    const cached = await repository.getDicomFile(id)
+    if (cached) return { blob: cached, cached: true }
+    const asset = await repository.get<MediaAsset>('asset', id)
+    const stored = await localAsset(asset)
+    if (stored) return { blob: dicomBlob(stored.dataUrl), cached: true }
+    if (!asset) throw new Error('本地找不到对应的影像记录')
+    const response = await fetchCloudAsset(id, session)
+    const bytes = await response.arrayBuffer()
+    if (!bytes.byteLength) throw new Error('云端影像文件为空')
+    const blob = new Blob([bytes], { type: 'application/dicom' })
+    try {
+      if (repository.native) await persistCloudAsset(id, blob)
+      else await repository.cacheDicomFile(id, bytes)
+      return { blob, cached: true }
+    } catch {
+      // Bytes can still be viewed when storage is full; manual sync reports the cache miss.
+      return { blob, cached: false }
+    }
+  })().finally(() => dicomDownloads.delete(id))
+  dicomDownloads.set(id, work)
+  return work
+}
+
+export async function readDicomBytes(image: StoredImage, session: CloudAssetSession) {
+  return (await resolveDicom(image, session)).blob
+}
+
+async function cacheReferencedDicom(session: CloudAssetSession, report: ReportCloudProgress) {
+  const records = await repository.list<ExamRecord>('record')
+  const unique = new Map<string, StoredImage>()
+  for (const { images } of records) {
+    for (const image of images) {
+      if (image.assetId && isDicomImage(image)) unique.set(image.assetId, image)
+    }
+  }
+  const images = [...unique.values()]
+  let next = 0
+  let ready = 0
+  let failed = 0
+  const update = () => report({
+    message: '正在同步 DICOM 原图',
+    detail: `离线可用 ${ready} 张${failed ? `，未缓存 ${failed} 张` : ''}`,
+    count: { done: ready + failed, total: images.length },
+  })
+  if (images.length) update()
+  await Promise.all(Array.from({ length: Math.min(DICOM_READ_CONCURRENCY, images.length) }, async () => {
+    while (next < images.length) {
+      const image = images[next++]
+      const result = await resolveDicom(image, session).catch(() => undefined)
+      if (result?.cached) ready += 1
+      else failed += 1
+      update()
+    }
+  }))
+  return { ready, failed }
 }

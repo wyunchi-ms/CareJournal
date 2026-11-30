@@ -1,12 +1,15 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Capacitor } from '@capacitor/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SettingsPage } from '../pages/SettingsPage'
 import { BackupPasswordRequiredError, exportAndroidBackupZip, exportBackup, importBackup, downloadBlob } from '../services/backup'
+import * as cloudSync from '../services/cloudSync'
+import * as cloudCredentials from '../services/secureCloudCredentials'
 
-const { savePreferences, restoreBackup } = vi.hoisted(() => ({
+const { savePreferences, restoreBackup, cloudState } = vi.hoisted(() => ({
   savePreferences: vi.fn(async () => undefined),
   restoreBackup: vi.fn(async () => undefined),
+  cloudState: { enabled: false },
 }))
 
 vi.mock('../services/backup', () => {
@@ -31,6 +34,7 @@ vi.mock('../store/AppContext', () => ({
       locale: { region: 'CN', language: 'zh-CN', setupCompleted: true },
       darkMode: false,
       localPrivacyOcrEnabled: false,
+      cloudSyncEnabled: cloudState.enabled,
       llm: {
         activeProvider: 'azure-openai',
         providers: {
@@ -62,12 +66,39 @@ describe('SettingsPage', () => {
     vi.restoreAllMocks()
   })
   beforeEach(() => {
+    cloudState.enabled = false
     savePreferences.mockClear()
     vi.mocked(exportBackup).mockClear()
     vi.mocked(exportAndroidBackupZip).mockClear()
     vi.mocked(downloadBlob).mockClear()
     vi.mocked(importBackup).mockReset()
     window.location.hash = ''
+  })
+
+  it('displays cloud sync progress while running and replaces it with the result', async () => {
+    cloudState.enabled = true
+    vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('android')
+    vi.spyOn(cloudCredentials, 'getSecureCloudCredentials').mockResolvedValue(null)
+    type SyncResult = Awaited<ReturnType<typeof cloudSync.synchronizeCloud>>
+    let finish!: (value: SyncResult) => void
+    const result = new Promise<SyncResult>((resolve) => { finish = resolve })
+    vi.spyOn(cloudSync, 'synchronizeCloud').mockImplementation((_merge, report) => {
+      report?.({ message: '正在上传附件', detail: '已上传 2 / 4 个分块', count: { done: 2, total: 4 } })
+      return result
+    })
+    render(<SettingsPage />)
+    fireEvent.click(screen.getByRole('button', { name: /个人云同步/ }))
+    const button = screen.getByRole('button', { name: '立即云同步' })
+    await waitFor(() => expect(button).toBeEnabled())
+
+    fireEvent.click(button)
+    expect(screen.getByRole('button', { name: '正在同步…' })).toBeDisabled()
+    expect(screen.getByRole('status')).toHaveTextContent('已上传 2 / 4 个分块')
+    expect(screen.getByRole('progressbar', { name: '正在上传附件' })).toHaveAttribute('value', '2')
+
+    await act(async () => finish({ sent: 3, received: 5, cursor: 9, dicom: { ready: 12, failed: 1 } }))
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('DICOM 离线可用 12 张；1 张 DICOM 未缓存')
   })
 
   it('collapses the intelligent recognition card by default', () => {

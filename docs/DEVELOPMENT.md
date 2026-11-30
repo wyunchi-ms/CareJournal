@@ -12,6 +12,7 @@ CareJournal 共用 React/TypeScript 界面，存储与网络由各平台桥接�
 | --- | --- |
 | Git | 克隆仓库 / Clone the repository |
 | Node.js + npm | 建议 Node.js 22.12+；Vite 要求 `^20.19.0` 或 `>=22.12.0` / Use Node.js 22.12+; Vite also accepts 20.19+ within Node 20 |
+| Python | Python 3.11+ (`python` on Windows, `python3` on macOS/Linux); used to prepare the bundled OHIF viewer |
 | Windows desktop | Rust stable with the MSVC toolchain; Visual Studio C++ Build Tools with the Windows SDK; Microsoft Edge WebView2 Runtime |
 | Portable ZIP script | PowerShell 7 (`pwsh`), Python and Pillow for icon generation |
 | Android | Android Studio, JDK 21, Android SDK 35; Gradle wrapper is in `android/` |
@@ -32,6 +33,8 @@ npm run tauri dev
 Tauri starts Vite at `127.0.0.1:14207` and opens the desktop window. Keep that port available. Native HTTP and LAN sync are available through the desktop host. Use fictional records when developing or testing.
 
 Tauri 会启动 Vite 并打开桌面窗口，请确保端口 `14207` 未被占用。开发和测试请使用虚构数据。
+
+首次开发或构建时会从 Docker Hub 下载并校验固定版本的 OHIF 3.13.13 静态资源，不需要运行 Docker。下载缓存在 `.tmp/ohif/`，生成的 `public/ohif/` 自动进入各平台安装包，不提交进 Git。应用运行时无需连接 Docker Hub 或第三方阅片服务；本地 DICOM 可离线查看，未缓存的云端影像仍使用已配置的个人云服务。
 
 ## 常用命令 · Commands
 

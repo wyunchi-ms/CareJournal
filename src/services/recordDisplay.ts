@@ -3,7 +3,21 @@ import type { AbnormalFlag, ExamRecord, LabIndicator } from '../types'
 import { cleanReportResult } from './indicatorNames'
 
 export function recordDisplayType(record: ExamRecord) {
-  return record.normalizedReportType || normalizeReportType(record.reportType).label
+  const normalized = normalizeReportType(record.normalizedReportType || record.reportType)
+  return normalized.code === 'mri' ? normalized.label : record.normalizedReportType || normalized.label
+}
+
+export function recordDisplayTitle(record: ExamRecord) {
+  return record.examTitle?.trim() || recordDisplayType(record)
+}
+
+export function isMriRecord(record: ExamRecord) {
+  return recordDisplayType(record) === '磁共振（MRI）'
+}
+
+export function recordDisplayBodyRegion(record: ExamRecord) {
+  const region = record.bodyRegion?.trim()
+  return region === 'head' ? '头颅' : region === 'spine' ? '脊柱' : region
 }
 
 export function indicatorRangeFlag(indicator: LabIndicator): AbnormalFlag {

@@ -272,6 +272,8 @@ export interface ExamRecord {
   id: string
   reportType: string
   normalizedReportType?: string
+  examTitle?: string
+  bodyRegion?: string
   /** 标本采集日期；无标本检查则为实际检查／执行日期。 */
   sampleDate: string
   hospital?: string

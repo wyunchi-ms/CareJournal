@@ -137,7 +137,9 @@ describe('record type filter', () => {
 
     fireEvent.click(document.querySelector('.record-row')!)
 
-    expect(screen.getByRole('button', { name: '查看 DICOM 影像：series.dcm' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '打开影像' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '核磁报告' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: /指标明细/ })).not.toBeInTheDocument()
   })
 
   it('offers a direct MRI shortcut that filters records and opens the series viewer', () => {
@@ -159,11 +161,11 @@ describe('record type filter', () => {
     expect(shortcut).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByText('显示 2 条')).toBeInTheDocument()
     fireEvent.click(document.querySelector('.record-row')!)
-    expect(screen.getByRole('button', { name: '查看 DICOM 影像：scan.dcm' })).toBeInTheDocument()
-    expect(screen.getByText(/打开过的影像会缓存在本机/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '打开影像' }))
+    expect(screen.getByRole('dialog', { name: 'OHIF 影像阅片' })).toBeInTheDocument()
   })
 
-  it('groups hundreds of ordered DICOM instances into one series trigger', () => {
+  it('provides one OHIF trigger even for hundreds of DICOM instances', () => {
     records.push({
       ...record('mri-series', 'MRI'),
       images: Array.from({ length: 400 }, (_, i) => ({
@@ -173,11 +175,11 @@ describe('record type filter', () => {
     })
     render(<MemoryRouter><RecordsPage /></MemoryRouter>)
     fireEvent.click(screen.getAllByRole('button', { name: /磁共振（MRI）/ })[0])
-    expect(screen.getAllByRole('button', { name: /查看 DICOM 影像/ })).toHaveLength(1)
-    expect(screen.getByText('400 张 DICOM 切片 · 点击查看')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: '打开影像' })).toHaveLength(1)
+    expect(screen.queryByText(/个 DICOM 文件/)).not.toBeInTheDocument()
   })
 
-  it('separates pathless legacy series while keeping folder grouping authoritative', () => {
+  it('includes all exam DICOM series regardless of paths and leaves other attachments separate', () => {
     records.push({
       ...record('legacy-series', 'MRI'),
       images: [
@@ -185,14 +187,40 @@ describe('record type filter', () => {
         { id: 'b', name: '序列 2 · 影像 1.dcm', mimeType: 'application/dicom', dataUrl: '', sha256: 'b' },
         { id: 'c', name: '序列 1 · 影像 2.dcm', mimeType: 'application/dicom', dataUrl: '', sha256: 'c' },
         { id: 'd', name: '序列 1 · 影像 3.dcm', relativePath: 'another-series/slice.dcm', mimeType: 'application/dicom', dataUrl: '', sha256: 'd' },
-        { id: 'e', name: '序列 2 · 影像 2.dcm', relativePath: 'another-series/next.dcm', mimeType: 'application/dicom', dataUrl: '', sha256: 'e' },
+        { id: 'e', name: '序列 2 · 影像 2.dcm', relativePath: 'another-series/next.dcm', mimeType: 'application/octet-stream', dataUrl: '', sha256: 'e' },
+        { id: 'f', name: 'report.pdf', mimeType: 'application/pdf', dataUrl: '', sha256: 'f' },
       ],
     })
     render(<MemoryRouter><RecordsPage /></MemoryRouter>)
     fireEvent.click(screen.getAllByRole('button', { name: /磁共振（MRI）/ })[0])
-    expect(screen.getAllByRole('button', { name: /查看 DICOM 影像/ })).toHaveLength(3)
-    expect(screen.getAllByText('2 张 DICOM 切片 · 点击查看')).toHaveLength(2)
-    expect(screen.getByRole('button', { name: '查看 DICOM 影像：序列 2 · 影像 1.dcm' })).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: '打开影像' })).toHaveLength(1)
+    expect(screen.getByText('report.pdf')).toBeInTheDocument()
+  })
+
+  it('lists named MRI exams across filters without including CT or report-only entries', () => {
+    const images = [{ id: 'slice', name: 'slice.dcm', mimeType: 'application/dicom', dataUrl: '', sha256: 'slice' }]
+    records.push(
+      { ...record('mri-a', 'MRI'), examTitle: '随访检查', bodyRegion: 'head', sampleDate: '2026-03-01', images },
+      { ...record('mri-b', '核磁检查'), normalizedReportType: '核磁检查', examTitle: '术前检查', bodyRegion: 'spine', sampleDate: '2026-02-01', images },
+      { ...record('ct-a', 'CT'), examTitle: 'CT 对照', images },
+    )
+    render(<MemoryRouter><RecordsPage /></MemoryRouter>)
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索记录' }), { target: { value: '脊柱' } })
+    fireEvent.click(screen.getByRole('button', { name: /术前检查.*脊柱/ }))
+    expect(screen.getByRole('dialog', { name: '术前检查' })).toHaveTextContent('检查部位')
+    fireEvent.click(screen.getByRole('button', { name: '打开影像' }))
+    const frame = screen.getByTitle('OHIF DICOM 阅片器') as HTMLIFrameElement
+    const port = { onmessage: vi.fn(), postMessage: vi.fn(), close: vi.fn() }
+    window.dispatchEvent(Object.assign(new Event('message'), {
+      origin: window.location.origin, source: frame.contentWindow,
+      data: { type: 'carejournal-ohif:ready' }, ports: [port],
+    }))
+    expect(port.postMessage).toHaveBeenLastCalledWith({
+      type: 'connect', examId: 'mri-b', total: 1, concurrency: 4, catalog: [
+        { id: 'mri-a', date: '2026-03-01', title: '随访检查', bodyRegion: '头颅' },
+        { id: 'mri-b', date: '2026-02-01', title: '术前检查', bodyRegion: '脊柱' },
+      ],
+    })
   })
 
   it('opens a historical report from the trend without leaving a stale report detail', () => {

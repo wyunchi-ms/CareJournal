@@ -178,12 +178,59 @@ describe('HarmonyOS bridge', () => {
       await repository.put('cloudOutbox', `record:${record.id}`, {
         id: `record:${record.id}`, kind: 'record', entityId: record.id, updatedAt: timestamp, payload: record,
       })
-      await expect(synchronizeCloud()).resolves.toMatchObject({ sent: 0, received: 2, cursor: 2 })
+      const progress = vi.fn()
+      await expect(synchronizeCloud(undefined, progress)).resolves.toMatchObject({ sent: 0, received: 2, cursor: 2 })
+      expect(progress.mock.calls.map(([update]) => update)).toEqual(expect.arrayContaining([
+        { message: '正在获取云端变更列表', detail: '已合并 0 项' },
+        expect.objectContaining({ message: '正在下载本批云端条目', count: { done: 0, total: 2 } }),
+        expect.objectContaining({ message: '正在下载本批云端条目', count: { done: 2, total: 2 } }),
+        { message: '正在合并到本机', detail: '本批 2 项；已合并 0 项' },
+        { message: '正在保存同步进度', detail: '已合并 2 项' },
+      ]))
       expect(await repository.listCloudOutbox()).toEqual([])
       expect((await repository.list<{ id: string; pendingSync?: boolean }>('asset'))[0]).toMatchObject({ id: asset.id, pendingSync: true })
       expect(vi.mocked(bridge.cloudRequest).mock.calls.filter(([method, url]) => method === 'POST' && url.endsWith('/sync'))).toHaveLength(0)
     } finally {
       for (const kind of ['record', 'asset', 'syncTombstone', 'cloudOutbox', 'cloudSyncState'] as const) {
+        await repository.replaceKind(kind, [])
+      }
+    }
+  })
+
+  it('reports an uploaded attachment block before committing the record change', async () => {
+    const bridge = mockBridge()
+    window.CareJournalHarmony = bridge
+    const timestamp = '2026-07-29T01:00:00.000Z'
+    const asset = {
+      id: 'sha256:fixture', name: 'fixture.pdf', mimeType: 'application/pdf',
+      dataUrl: 'data:application/pdf;base64,AQID', sha256: 'fixture', createdAt: timestamp, updatedAt: timestamp,
+    }
+    const updates: string[] = []
+    vi.mocked(bridge.cloudCredentialsGet).mockResolvedValue(JSON.stringify({ endpoint: 'https://example.test' }))
+    vi.mocked(bridge.cloudRequest).mockImplementation(async (method, url, _headers, body) => {
+      const path = new URL(url)
+      const block = path.searchParams.get('comp')
+      if (block) updates.push(`request:${block}`)
+      const data = url.endsWith('/login') ? { token: 'test-token' }
+        : url.endsWith('/blobs/upload') ? { url: 'https://blob.example.test/fixture' }
+        : method === 'POST' && url.endsWith('/sync') ? {
+          committed: (JSON.parse(atob(body)).changes as { opId: string }[]).map(({ opId }) => ({ opId, seq: 1 })),
+        } : { changes: [], serverCursor: 1, hasMore: false }
+      return JSON.stringify({ status: 200, bodyBase64: btoa(JSON.stringify(data)) })
+    })
+    try {
+      await repository.put('asset', asset.id, asset)
+      await expect(synchronizeCloud(undefined, (progress) => {
+        updates.push(progress.count ? `${progress.message}:${progress.count.done}/${progress.count.total}` : progress.message)
+      })).resolves.toMatchObject({ sent: 1, received: 0 })
+      const upload = updates.indexOf('正在上传附件:0/1')
+      expect(upload).toBeGreaterThan(-1)
+      expect(updates.slice(upload, upload + 6)).toEqual([
+        '正在上传附件:0/1', 'request:block', '正在确认附件已保存:1/1',
+        'request:blocklist', '正在向服务器提交本批变更', '已提交本批变更',
+      ])
+    } finally {
+      for (const kind of ['asset', 'cloudOutbox', 'cloudSyncState'] as const) {
         await repository.replaceKind(kind, [])
       }
     }

@@ -1,8 +1,10 @@
 import { createHash, createHmac, scryptSync, timingSafeEqual } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { app, type HttpRequest, type HttpResponseInit, type InvocationContext } from '@azure/functions'
 import { TableClient, type TransactionAction } from '@azure/data-tables'
 import { DefaultAzureCredential } from '@azure/identity'
 import { BlobServiceClient, BlobSASPermissions, generateBlobSASQueryParameters, SASProtocol } from '@azure/storage-blob'
+import { parseRecordQuery, RecordIndex } from '../recordIndex.js'
 
 const partition = 'carejournal'
 const kinds = new Set(['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset'])
@@ -49,6 +51,7 @@ type ChangePointer = Omit<JournalRow, 'partitionKey' | 'rowKey' | 'opId' | 'etag
 let credential: DefaultAzureCredential | undefined
 let tables: TableClient | undefined
 let blobs: BlobServiceClient | undefined
+let recordIndex: RecordIndex | undefined
 let initialized: Promise<void> | undefined
 let delegationKey: Awaited<ReturnType<BlobServiceClient['getUserDelegationKey']>> | undefined
 let delegationKeyExpiresAt = 0
@@ -70,9 +73,9 @@ function configuration(name: string) {
 }
 
 function storageClients() {
+  credential ??= new DefaultAzureCredential()
   if (!tables || !blobs) {
     const account = configuration('SYNC_STORAGE_ACCOUNT')
-    credential ??= new DefaultAzureCredential()
     blobs = new BlobServiceClient(`https://${account}.blob.core.windows.net`, credential)
     tables = new TableClient(
       `https://${account}.table.core.windows.net`,
@@ -80,7 +83,7 @@ function storageClients() {
       credential,
     )
   }
-  return { tables, blobs }
+  return { tables, blobs, credential }
 }
 
 async function ensureInitialized() {
@@ -427,10 +430,101 @@ async function push(request: HttpRequest, context: InvocationContext) {
   return respond(request, 200, { committed })
 }
 
+async function queryRecords(request: HttpRequest) {
+  const body = await jsonBody<unknown>(request).catch((error: unknown) => {
+    if (!(error instanceof SyntaxError)) throw error
+  })
+  const query = parseRecordQuery(body)
+  if (!query) return respond(request, 400, { error: '检查记录查询条件无效' })
+  await ensureInitialized()
+  if (!recordIndex) {
+    const { tables, blobs, credential } = storageClients()
+    const indexName = process.env.SYNC_RECORD_INDEX_TABLE?.trim() || 'CJRecordIndex'
+    if (indexName.toLowerCase() === tables.tableName.toLowerCase()) {
+      throw new Error('The record index must use a separate table')
+    }
+    const index = new TableClient(`https://${blobs.accountName}.table.core.windows.net`, indexName, credential)
+    const container = blobs.getContainerClient(process.env.SYNC_BLOB_CONTAINER?.trim() || 'carejournal')
+    recordIndex = new RecordIndex(tables, index, partition, async (name) =>
+      JSON.parse((await container.getBlobClient(name).downloadToBuffer()).toString('utf8')) as unknown)
+  }
+  const status = await recordIndex.catchUp()
+  if (!status.ready) return respond(request, 202, status)
+  return respond(request, 200, await recordIndex.query(query))
+}
+
+const webAssets = new Map([
+  ['records', ['records.html', 'text/html; charset=utf-8']],
+  ['records.css', ['records.css', 'text/css; charset=utf-8']],
+  ['records.js', ['records.js', 'text/javascript; charset=utf-8']],
+  ['openapi.yaml', ['openapi.yaml', 'application/yaml; charset=utf-8']],
+])
+
+const browserAssets = new Map([
+  ['html', 'text/html; charset=utf-8'], ['css', 'text/css; charset=utf-8'],
+  ['js', 'text/javascript; charset=utf-8'], ['mjs', 'text/javascript; charset=utf-8'],
+  ['json', 'application/json'], ['wasm', 'application/wasm'],
+  ['svg', 'image/svg+xml'], ['png', 'image/png'], ['jpg', 'image/jpeg'],
+  ['webp', 'image/webp'], ['ico', 'image/x-icon'],
+  ['woff', 'font/woff'], ['woff2', 'font/woff2'], ['ttf', 'font/ttf'],
+])
+
+async function browserAsset(request: HttpRequest, path: string): Promise<HttpResponseInit> {
+  const url = new URL(request.url)
+  if (path === 'app' && !url.pathname.endsWith('/')) {
+    return { status: 308, headers: { location: `${url.pathname}/${url.search}`, 'cache-control': 'no-store' } }
+  }
+  const file = path === 'app' ? 'index.html' : path.slice(4) || 'index.html'
+  if (!file.split('/').every((part) => /^[\w@~+-][\w.@~+-]*$/.test(part))) {
+    return respond(request, 404, { error: '未找到网页文件' })
+  }
+  let body: Uint8Array
+  try {
+    body = new Uint8Array(await readFile(new URL(`../../browser/${file}`, import.meta.url)))
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && ['ENOENT', 'EISDIR', 'ENOTDIR'].includes(String(error.code))) {
+      return respond(request, 404, { error: '未找到网页文件' })
+    }
+    throw error
+  }
+  const contentType = browserAssets.get(file.split('.').at(-1) ?? '') ?? 'application/octet-stream'
+  return {
+    body,
+    headers: {
+      'content-type': contentType,
+      'cache-control': file === 'index.html' || file === 'sw.js' ? 'no-cache' : file.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=3600',
+      'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+      'x-robots-tag': 'noindex, nofollow',
+      ...(file === 'index.html' && {
+        'content-security-policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; img-src 'self' blob: data:; worker-src 'self' blob:; frame-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      }),
+    },
+  }
+}
+
 async function handler(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
   if (request.method === 'OPTIONS') return { status: 204, headers: corsHeaders(request) }
   const route = request.url.split('?')[0].replace(/\/+$/, '')
+  const recordQuery = route.endsWith('/records/query') && request.method === 'POST'
   try {
+    const path = request.params.path
+    if (request.method === 'GET' && (path === 'app' || path?.startsWith('app/'))) return await browserAsset(request, path)
+    const webAsset = request.method === 'GET' && webAssets.get(request.params.path)
+    if (webAsset) {
+      const [name, contentType] = webAsset
+      return {
+        body: await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8'),
+        headers: {
+          'content-type': contentType,
+          'cache-control': 'no-store',
+          'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+          'x-robots-tag': 'noindex, nofollow',
+        },
+      }
+    }
     if (route.endsWith('/health')) return respond(request, 200, { status: 'ok', protocol: 1 })
     if (route.endsWith('/login') && request.method === 'POST') return await login(request)
     if (!verifyToken(request)) return respond(request, 401, { error: '请先登录云同步服务器' })
@@ -439,18 +533,20 @@ async function handler(request: HttpRequest, context: InvocationContext): Promis
       return await pull(request)
     }
     if (route.endsWith('/sync') && request.method === 'POST') return await push(request, context)
+    if (recordQuery) return await queryRecords(request)
     if (route.endsWith('/blobs/upload') && request.method === 'POST') {
       await ensureInitialized()
       return await uploadSas(request)
     }
-    const downloadMatch = /\/blobs\/(sha256:[a-f0-9]{64})$/.exec(route)
+    const downloadMatch = /\/blobs\/(sha256(?::|%3[Aa])[a-f0-9]{64})$/.exec(route)
     if (downloadMatch && request.method === 'GET') {
       await ensureInitialized()
-      return await downloadSas(request, downloadMatch[1])
+      return await downloadSas(request, decodeURIComponent(downloadMatch[1]))
     }
     return respond(request, 404, { error: '未找到 API 路由' })
   } catch (error) {
-    context.error('Cloud sync request failed', error)
+    if (recordQuery) context.error('Cloud record query failed')
+    else context.error('Cloud sync request failed', error)
     if (error instanceof RangeError) return respond(request, 413, { error: error.message })
     return respond(request, 500, { error: '云同步服务暂时不可用，请稍后重试' })
   }

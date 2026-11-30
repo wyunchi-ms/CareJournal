@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { repository } from '../db/repository'
 import type { ExamRecord, OcrQueueItem, StoredImage } from '../types'
 
 const nativeState = vi.hoisted(() => ({ enabled: false }))
@@ -117,7 +118,7 @@ describe('native image storage bridge', () => {
     expect(portable[0].images[0]).not.toHaveProperty('localUri')
   })
 
-  it('restores portable backup images into private files and garbage-collects unreferenced files', async () => {
+  it('keeps restored images and newly downloaded cloud assets during native cleanup', async () => {
     nativeState.enabled = true
     nativePlugin.persistImage.mockResolvedValue({
       mimeType: 'image/jpeg',
@@ -126,6 +127,9 @@ describe('native image storage bridge', () => {
       localUri: 'file:///private/report-images/hash.jpg',
     })
     nativePlugin.garbageCollect.mockResolvedValue({ deleted: 2 })
+    const list = vi.spyOn(repository, 'list').mockResolvedValueOnce([
+      { storagePath: 'report-images/cloud-slice.dcm' },
+    ])
 
     const restored = await persistRestoredRecords([record([image()])])
     const job = {
@@ -135,7 +139,8 @@ describe('native image storage bridge', () => {
 
     expect(restored[0].images[0].dataUrl).toBe('')
     expect(nativePlugin.garbageCollect).toHaveBeenCalledWith({
-      storagePaths: ['report-images/hash.jpg', 'report-images/job.jpg'],
+      storagePaths: ['report-images/hash.jpg', 'report-images/job.jpg', 'report-images/cloud-slice.dcm'],
     })
+    list.mockRestore()
   })
 })

@@ -3,6 +3,7 @@ export interface HarmonyBridgeApi {
   appReady(): Promise<void>
   exitApp(): Promise<void>
   listEntities(kind: string): Promise<string>
+  getEntity?(kind: string, id: string): Promise<string>
   putEntity(kind: string, id: string, updatedAt: string, payload: string): Promise<void>
   putEntities(entries: string): Promise<void>
   removeEntity(kind: string, id: string): Promise<void>

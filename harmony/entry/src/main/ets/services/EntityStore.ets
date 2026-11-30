@@ -67,6 +67,18 @@ export class EntityStore {
     );
   }
 
+  async get(kind: string, id: string): Promise<string> {
+    const result = await (await this.db()).querySql(
+      'SELECT payload FROM entities WHERE key = ?',
+      [`${kind}:${id}`]
+    );
+    try {
+      return result.goToNextRow() ? result.getString(0) : 'null';
+    } finally {
+      result.close();
+    }
+  }
+
   async remove(kind: string, id: string): Promise<void> {
     await (await this.db()).executeSql('DELETE FROM entities WHERE key = ?', [`${kind}:${id}`]);
   }

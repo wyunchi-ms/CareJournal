@@ -1,20 +1,17 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DicomPreview } from '../components/DicomPreview'
 import type { StoredImage } from '../types'
 
-const { download, decode } = vi.hoisted(() => ({
-  download: vi.fn(async (id: string) => ({
-    dataUrl: `data:application/dicom;base64,${id}`,
-  })),
-  decode: vi.fn(() => ({
-    pixels: new Uint8ClampedArray([0, 0, 0, 255]),
-    width: 1, height: 1, frameCount: 1, windowCenter: 0, windowWidth: 1,
-  })),
+const { download } = vi.hoisted(() => ({
+  download: vi.fn<(image: StoredImage) => Promise<Blob>>(async () => new Blob(['DICM'])),
 }))
 
-vi.mock('../services/cloudSync', () => ({ downloadCloudAsset: download }))
-vi.mock('../services/dicom', () => ({ renderDicomFrame: decode }))
+vi.mock('../services/cloudSync', () => ({
+  DICOM_READ_CONCURRENCY: 4,
+  createCloudAssetSession: () => undefined,
+  readDicomBytes: (image: StoredImage) => image.dataUrl ? new Blob(['DICM']) : download(image),
+}))
 
 const images: StoredImage[] = Array.from({ length: 400 }, (_, i) => ({
   id: `slice-${i}`,
@@ -25,32 +22,104 @@ const images: StoredImage[] = Array.from({ length: 400 }, (_, i) => ({
   sha256: String(i).padStart(64, '0'),
 }))
 
-describe('DICOM slice navigation', () => {
-  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); download.mockClear(); decode.mockClear() })
+describe('OHIF exam viewer', () => {
+  afterEach(() => download.mockClear())
 
-  it('loads only the current file, navigates adjacent slices and jumps directly to a distant slice', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })))
-    vi.stubGlobal('ImageData', class { constructor(pixels: Uint8ClampedArray, width: number, height: number) { void pixels; void width; void height } })
-    const putImageData = vi.fn()
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
-      putImageData,
-    } as unknown as CanvasRenderingContext2D)
-    render(<DicomPreview image={images[0]} images={images} />)
-    expect(screen.getAllByRole('button', { name: /查看 DICOM 影像/ })).toHaveLength(1)
-    fireEvent.click(screen.getByRole('button', { name: '查看 DICOM 影像：slice-0.dcm' }))
-    await waitFor(() => expect(decode).toHaveBeenCalled())
-    expect(download).toHaveBeenCalledTimes(1)
-    fireEvent.click(screen.getByRole('button', { name: '下一张影像' }))
-    await waitFor(() => expect(download).toHaveBeenCalledTimes(2))
-    expect(download).toHaveBeenLastCalledWith(images[1].assetId)
-    fireEvent.change(screen.getByRole('spinbutton', { name: '跳转切片' }), { target: { value: '400' } })
-    await waitFor(() => expect(download).toHaveBeenCalledTimes(3))
-    expect(download).toHaveBeenLastCalledWith(images[399].assetId)
-    expect(screen.getByText('切片 400 / 400')).toBeInTheDocument()
-    await waitFor(() => expect(putImageData.mock.calls.length).toBeGreaterThanOrEqual(2))
-    fireEvent.change(screen.getByRole('spinbutton', { name: '跳转切片' }), { target: { value: '0400' } })
-    expect(download).toHaveBeenCalledTimes(3)
-    expect(screen.queryByText('正在读取影像…')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('slice-399.dcm 第 1 帧')).not.toHaveAttribute('hidden')
+  it('passes files only to the authenticated embedded OHIF frame', async () => {
+    const local = { ...images[0], dataUrl: 'data:application/dicom;base64,RElDTQ==' }
+    render(<DicomPreview images={[local, images[1]]} />)
+    fireEvent.click(screen.getByRole('button', { name: '打开影像' }))
+    const frame = screen.getByTitle('OHIF DICOM 阅片器') as HTMLIFrameElement
+    const port = { onmessage: vi.fn(), postMessage: vi.fn(), close: vi.fn() }
+    const ready = (origin: string) => window.dispatchEvent(Object.assign(new Event('message'), {
+      origin,
+      source: frame.contentWindow,
+      data: { type: 'carejournal-ohif:ready' },
+      ports: [port],
+    }))
+    ready('https://unrelated.invalid')
+    expect(port.postMessage).not.toHaveBeenCalled()
+    ready(window.location.origin)
+    expect(port.postMessage).toHaveBeenLastCalledWith({ type: 'connect', total: 2, concurrency: 4 })
+
+    await act(async () => { await port.onmessage({ data: { type: 'next' } }) })
+    expect(port.postMessage).toHaveBeenLastCalledWith({ type: 'file', file: expect.objectContaining({ name: local.name, size: 4 }) })
+    expect(download).not.toHaveBeenCalled()
+    await act(async () => { await port.onmessage({ data: { type: 'next' } }) })
+    expect(download).toHaveBeenCalledExactlyOnceWith(images[1])
+    expect(port.postMessage).toHaveBeenLastCalledWith({ type: 'file', file: expect.objectContaining({ name: images[1].name, size: 4 }) })
+    fireEvent.click(screen.getByRole('button', { name: '关闭 DICOM 阅片' }))
+    expect(port.close).toHaveBeenCalledOnce()
+  })
+
+  it('delivers the first available image before slower reads, with bounded credits and nonfatal failures', async () => {
+    let finish!: (value: Blob) => void
+    download.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(new Blob(['DICM']))
+      .mockRejectedValueOnce(new Error('Unavailable'))
+    render(<DicomPreview images={images.slice(0, 6)} />)
+    fireEvent.click(screen.getByRole('button', { name: '打开影像' }))
+    const frame = screen.getByTitle('OHIF DICOM 阅片器') as HTMLIFrameElement
+    const port = { onmessage: vi.fn(), postMessage: vi.fn(), close: vi.fn() }
+    await act(async () => {
+      window.dispatchEvent(Object.assign(new Event('message'), {
+        origin: window.location.origin, source: frame.contentWindow,
+        data: { type: 'carejournal-ohif:ready' }, ports: [port],
+      }))
+      for (let i = 0; i < 5; i++) void port.onmessage({ data: { type: 'next' } })
+    })
+    expect(download).toHaveBeenCalledTimes(4)
+    expect(port.postMessage.mock.calls[1][0]).toMatchObject({ type: 'file', file: { name: images[1].name } })
+    expect(port.postMessage).toHaveBeenCalledWith({ type: 'skipped' })
+    await act(async () => { await port.onmessage({ data: { type: 'parsed', ok: true } }) })
+    expect(screen.getByRole('status')).toHaveTextContent('已加载 1 / 6加载中 2待加载 2失败 1')
+    fireEvent.click(screen.getByRole('button', { name: '关闭 DICOM 阅片' }))
+    port.postMessage.mockClear()
+    await act(async () => finish(new Blob(['DICM'])))
+    expect(port.postMessage).not.toHaveBeenCalled()
+  })
+
+  it('starts on the selected exam and loads other exams only after switching and connecting the new viewer', async () => {
+    const catalog = [
+      { id: 'a', date: '2026-03-01', title: '检查 A', bodyRegion: '头颅' },
+      { id: 'b', date: '2026-02-01', title: '检查 B', bodyRegion: '脊柱' },
+    ]
+    render(<DicomPreview images={[images[1]]} archive={{ initialId: 'b', exams: [
+      { ...catalog[0], images: [images[0]] },
+      { ...catalog[1], images: [images[1]] },
+    ] }} />)
+    fireEvent.click(screen.getByRole('button', { name: '打开影像' }))
+    expect(screen.getByRole('status')).toHaveTextContent('正在启动 OHIF')
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+    const frame = screen.getByTitle('OHIF DICOM 阅片器') as HTMLIFrameElement
+    expect(frame).toHaveAttribute('src', expect.stringContaining('/ohif/index.html?stream=3#/localbasic'))
+    expect(screen.queryByRole('button', { name: '基础阅片' })).not.toBeInTheDocument()
+    expect(download).not.toHaveBeenCalled()
+
+    const connect = (child: HTMLIFrameElement) => {
+      const port = { onmessage: vi.fn(), postMessage: vi.fn(), close: vi.fn() }
+      window.dispatchEvent(Object.assign(new Event('message'), {
+        origin: window.location.origin, source: child.contentWindow,
+        data: { type: 'carejournal-ohif:ready' }, ports: [port],
+      }))
+      return port
+    }
+    const first = connect(frame)
+    expect(first.postMessage).toHaveBeenLastCalledWith({ type: 'connect', catalog, examId: 'b', total: 1, concurrency: 4 })
+    await act(async () => { await first.onmessage({ data: { type: 'next' } }) })
+    expect(download.mock.calls).toEqual([[images[1]]])
+    await act(async () => { await first.onmessage({ data: { type: 'opened' } }) })
+    expect(screen.queryByRole('button', { name: '关闭 DICOM 阅片' })).not.toBeInTheDocument()
+    await act(async () => { await first.onmessage({ data: { type: 'select-exam', id: 'unknown' } }) })
+    expect(first.close).not.toHaveBeenCalled()
+    await act(async () => { await first.onmessage({ data: { type: 'select-exam', id: 'a' } }) })
+    expect(first.close).toHaveBeenCalledOnce()
+    const second = connect(screen.getByTitle('OHIF DICOM 阅片器') as HTMLIFrameElement)
+    expect(second.postMessage).toHaveBeenLastCalledWith({ type: 'connect', catalog, examId: 'a', total: 1, concurrency: 4 })
+    await act(async () => { await second.onmessage({ data: { type: 'next' } }) })
+    expect(download.mock.calls).toEqual([[images[1]], [images[0]]])
+    await act(async () => { await second.onmessage({ data: { type: 'close' } }) })
+    expect(screen.queryByRole('dialog', { name: 'OHIF 影像阅片' })).not.toBeInTheDocument()
+    expect(second.close).toHaveBeenCalledOnce()
   })
 })

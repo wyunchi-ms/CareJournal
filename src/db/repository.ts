@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core'
 import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from '@capacitor-community/sqlite'
 import Dexie, { type EntityTable } from 'dexie'
 import { getHarmonyBridge, isHarmonyPlatform, parseHarmonyResult } from '../platform/harmonyBridge'
+import { getBrowserDatabaseName } from '../services/browserCloudProfile'
 
 export type EntityKind = 'event' | 'chemotherapyTemplate' | 'record' | 'pin' | 'preferences' | 'ocrJob' | 'reimbursementPlan' | 'asset' | 'syncTombstone' | 'cloudOutbox' | 'cloudSyncState'
 export interface EntityWrite { kind: EntityKind; id: string; payload: unknown }
@@ -39,15 +40,20 @@ interface StoredEntity<T = unknown> {
 
 class CareJournalDexie extends Dexie {
   entities!: EntityTable<StoredEntity, 'key'>
+  dicomFiles!: EntityTable<{ id: string; bytes: ArrayBuffer }, 'id'>
 
-  constructor() {
-    super('carejournal')
+  constructor(name: string) {
+    super(name)
     this.version(1).stores({ entities: '&key, kind, id, updatedAt' })
+    this.version(2).stores({ dicomFiles: '&id' })
   }
 }
 
 export class LocalRepository {
-  private webDb = new CareJournalDexie()
+  private browserDb?: CareJournalDexie
+  private get webDb() {
+    return this.browserDb ??= new CareJournalDexie(getBrowserDatabaseName() ?? 'carejournal')
+  }
   private sqlite?: SQLiteConnection
   private nativeDb?: SQLiteDBConnection
   private initialized = false
@@ -102,6 +108,7 @@ export class LocalRepository {
       const values = parseHarmonyResult<T[]>(await getHarmonyBridge().listEntities(kind))
       return values.map((payload) => normalizeEntityPayload(kind, payload))
     }
+
     if (!this.native) {
       const rows = await this.webDb.entities.where('kind').equals(kind).toArray()
       return rows.map((row) => normalizeEntityPayload(kind, row.payload as T))
@@ -163,6 +170,47 @@ export class LocalRepository {
     return (result.values ?? []).map((row) => JSON.parse(String(row.payload)) as T)
   }
 
+  async get<T>(kind: EntityKind, id: string): Promise<T | undefined> {
+    await this.init()
+    const key = `${kind}:${id}`
+    if (this.harmony) {
+      const bridge = getHarmonyBridge()
+      if (!bridge.getEntity) {
+        return (await this.list<T & { id: string }>(kind)).find((item) => item.id === id)
+      }
+      const value = parseHarmonyResult<T | null>(await bridge.getEntity(kind, id))
+      return value == null ? undefined : normalizeEntityPayload(kind, value)
+    }
+    if (!this.native) {
+      const row = await this.webDb.entities.get(key)
+      return row && normalizeEntityPayload(kind, row.payload as T)
+    }
+    const result = await this.nativeDb!.query('SELECT payload FROM entities WHERE key = ?', [key])
+    const payload = result.values?.[0]?.payload
+    return payload === undefined ? undefined : normalizeEntityPayload(kind, JSON.parse(String(payload)) as T)
+  }
+
+  async getDicomFile(id: string) {
+    if (this.native) return undefined
+    await this.init()
+    const bytes = (await this.webDb.dicomFiles.get(id))?.bytes
+    return bytes && new Blob([bytes], { type: 'application/dicom' })
+  }
+
+  async cacheDicomFile(id: string, bytes: ArrayBuffer) {
+    await this.init()
+    await this.webDb.transaction('rw', this.webDb.entities, this.webDb.dicomFiles, async () => {
+      if (!await this.webDb.entities.get(`asset:${id}`)) throw new Error('本地找不到对应的影像记录')
+      await this.webDb.dicomFiles.put({ id, bytes })
+    })
+  }
+
+  async cacheAsset<T>(id: string, payload: T) {
+    const current = await this.get('asset', id)
+    if (!current) throw new Error('本地找不到对应的影像记录')
+    await this.putStored('asset', id, payload)
+  }
+
   async removePersistedCompletedOcrJobs() {
     await this.init()
     if (this.harmony) {
@@ -212,7 +260,14 @@ export class LocalRepository {
       return
     }
     if (!this.native) {
-      await this.webDb.entities.delete(key)
+      if (kind === 'asset') {
+        await this.webDb.transaction('rw', this.webDb.entities, this.webDb.dicomFiles, async () => {
+          await this.webDb.entities.delete(key)
+          await this.webDb.dicomFiles.delete(id)
+        })
+      } else {
+        await this.webDb.entities.delete(key)
+      }
       return
     }
     await this.nativeDb!.run('DELETE FROM entities WHERE key = ?', [key])
@@ -360,8 +415,11 @@ export class LocalRepository {
       return
     }
     if (!this.native) {
-      await this.webDb.transaction('rw', this.webDb.entities, async () => {
+      await this.webDb.transaction('rw', this.webDb.entities, this.webDb.dicomFiles, async () => {
         const keys = await this.webDb.entities.where('kind').equals(kind).primaryKeys()
+        if (kind === 'asset') {
+          await this.webDb.dicomFiles.bulkDelete(keys.map((key) => key.slice('asset:'.length)).filter((id) => !nextIds.has(id)))
+        }
         await this.webDb.entities.bulkDelete(keys)
         await this.webDb.entities.bulkPut(entries.map(({ id, payload }) => {
           const normalizedPayload = normalizeEntityPayload(kind, payload)

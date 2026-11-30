@@ -9,6 +9,7 @@
     "SYNC_STORAGE_ACCOUNT": "your-storage-account",
     "SYNC_BLOB_CONTAINER": "carejournal",
     "SYNC_TABLE_NAME": "CJJournal",
+    "SYNC_RECORD_INDEX_TABLE": "CJRecordIndex",
     "SYNC_TOKEN_HOURS": "12",
     "CORS_ORIGINS": "capacitor://localhost,http://localhost,https://localhost"
   }

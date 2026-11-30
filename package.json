@@ -4,8 +4,12 @@
   "version": "0.20.0",
   "type": "module",
   "scripts": {
+    "ohif:prepare": "node scripts/prepare-ohif.mjs",
+    "predev": "npm run ohif:prepare",
     "dev": "vite",
+    "prebuild": "npm run ohif:prepare",
     "build": "tsc -b && vite build",
+    "build:browser": "npm run ohif:prepare && tsc -b && node scripts/build-browser.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",

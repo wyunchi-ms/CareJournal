@@ -68,6 +68,19 @@ export function planLegacyManifest(document) {
   return { uid: study.StudyInstanceUID, uidHash: hash(study.StudyInstanceUID), date, references }
 }
 
+const recordId = (plan) => `legacy-mri-${plan.uidHash.slice(0, 32)}`
+
+export function legacyLabels(value) {
+  const field = (item) => typeof item === 'string' ? item.trim() : ''
+  return { examTitle: field(value?.title), bodyRegion: field(value?.bodyRegion) }
+}
+
+export function fillMissingLegacyLabels(record, labels) {
+  return Object.fromEntries(Object.entries(labels).filter(([field, value]) => value
+    && !record[field]?.trim()
+    && (field !== 'examTitle' || record.reportType === 'MRI')))
+}
+
 export function buildLegacyRecord(plan, digests) {
   if (digests.length !== plan.references.length) throw new Error('Incomplete MR assets')
   const images = digests.map((digest, index) => ({
@@ -79,9 +92,10 @@ export function buildLegacyRecord(plan, digests) {
     sha256: digest,
   }))
   return {
-    id: `legacy-mri-${plan.uidHash.slice(0, 32)}`,
+    id: recordId(plan),
     reportType: 'MRI',
     normalizedReportType: '磁共振（MRI）',
+    ...fillMissingLegacyLabels({ reportType: 'MRI' }, plan.labels ?? {}),
     sampleDate: plan.date,
     indicators: [],
     images,
@@ -104,25 +118,91 @@ function change(kind, id, payload) {
   }
 }
 
+async function readJson(container, name) {
+  return JSON.parse((await downloadBuffer(container.getBlobClient(name))).toString('utf8'))
+}
+
+async function curatedLabels(index, plan) {
+  return readJson(index, `metadata/${plan.uidHash.slice(0, 32)}.json`)
+    .then(legacyLabels)
+    .catch((error) => {
+      if (error?.statusCode === 404) return legacyLabels()
+      throw error
+    })
+}
+
 async function loadPlans(indexContainer) {
+  const { generation } = await readJson(indexContainer, 'index.json')
+  if (!/^[a-f0-9]{32}$/i.test(generation ?? '')) throw new Error('Invalid legacy index generation')
   const plans = []
   const ids = new Set()
-  for await (const blob of indexContainer.listBlobsFlat()) {
-    if (!blob.name.endsWith('.json')) continue
-    const bytes = await indexContainer.getBlobClient(blob.name).downloadToBuffer()
-    let document
-    try {
-      document = JSON.parse(bytes.toString('utf8'))
-    } catch {
-      continue
-    }
-    const plan = planLegacyManifest(document)
+  const prefix = `generations/${generation}/`
+  for await (const blob of indexContainer.listBlobsFlat({ prefix })) {
+    if (!/^[a-f0-9]{32}\.json$/i.test(blob.name.slice(prefix.length))) continue
+    const plan = planLegacyManifest(await readJson(indexContainer, blob.name))
     if (!plan) continue
-    if (ids.has(plan.uidHash)) throw new Error('Duplicate MR study')
+    if (ids.has(plan.uidHash) || blob.name !== `${prefix}${plan.uidHash.slice(0, 32)}.json`) {
+      throw new Error('Invalid or duplicate MR study identity')
+    }
     ids.add(plan.uidHash)
     plans.push(plan)
   }
   return plans.sort((a, b) => a.references.length - b.references.length || a.uidHash.localeCompare(b.uidHash))
+}
+
+async function backfillRecord(table, destination, plan, apply) {
+  const partitionKey = 'carejournal'
+  const id = recordId(plan)
+  const rowKey = `entity:${hash(`record:${id}`)}`
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const current = await table.getEntity(partitionKey, rowKey).catch((error) => {
+      if (error?.statusCode !== 404) throw error
+    })
+    if (!current || current.deleted) return 'unmatched'
+    if (current.id !== id || current.kind !== 'record' || !current.blobName || !current.etag) {
+      throw new Error('Invalid current MR row')
+    }
+    if (!plan.labels.examTitle && !plan.labels.bodyRegion) return 'noLabels'
+    const record = await readJson(destination, current.blobName)
+    if (record.id !== id) throw new Error('Invalid current MR payload')
+    const labels = fillMissingLegacyLabels(record, plan.labels)
+    if (!Object.keys(labels).length) return 'unchanged'
+    if (!apply) return 'pending'
+    const updatedAt = new Date(Math.max(Date.now(), Date.parse(current.updatedAt) + 1 || 0,
+      Date.parse(record.updatedAt) + 1 || 0)).toISOString()
+    const json = JSON.stringify({ ...record, ...labels, updatedAt })
+    const blobName = `entities/record/${hash(id)}/${hash(json)}.json`
+    const blob = destination.getBlockBlobClient(blobName)
+    await blob.uploadData(Buffer.from(json), {
+      conditions: { ifNoneMatch: '*' },
+      blobHTTPHeaders: { blobContentType: 'application/json; charset=utf-8' },
+    }).catch((error) => {
+      if (error?.statusCode !== 412) throw error
+    })
+    const head = await table.getEntity(partitionKey, 'head')
+    const seq = Number(head.value) + 1
+    const opId = hash(`legacy-mri-labels:${id}:${current.seq}:${JSON.stringify(labels)}`)
+    const next = { partitionKey, rowKey, kind: 'record', id, seq, deleted: false, updatedAt, blobName }
+    const journalKey = `change:${String(seq).padStart(20, '0')}`
+    try {
+      // Check the record as well as the journal head, so a concurrent edit or deletion wins the race.
+      await table.submitTransaction([
+        ['update', { partitionKey, rowKey: 'head', value: seq }, 'Replace', { etag: head.etag }],
+        ['update', next, 'Replace', { etag: current.etag }],
+        ['create', { ...next, rowKey: journalKey, opId }],
+        ['create', { partitionKey, rowKey: `operation:${hash(`legacy-mri-labels:${opId}`)}`, seq }],
+      ])
+    } catch (error) {
+      if ([409, 412].includes(error?.statusCode) && attempt < 7) continue
+      throw error
+    }
+    const journal = await table.getEntity(partitionKey, journalKey)
+    if (journal.id !== id || journal.blobName !== blobName
+      || (await downloadBuffer(blob)).toString('utf8') !== json) {
+      throw new Error('MR label change did not verify')
+    }
+    return 'updated'
+  }
 }
 
 async function validateSources(plans, source) {
@@ -284,11 +364,11 @@ async function directAssetWriter(account, credentials, destination) {
   }
 }
 
-async function concurrentMap(items, operation) {
+async function concurrentMap(items, operation, concurrency = CONCURRENCY) {
   const results = new Array(items.length)
   let next = 0
   let failure
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, async () => {
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
     while (!failure && next < items.length) {
       const index = next++
       try {
@@ -384,6 +464,7 @@ async function importStudy(plan, source, destination, api, writeAssets) {
 async function main() {
   const apply = process.argv.includes('--apply')
   const direct = process.argv.includes('--direct-table')
+  const backfill = process.argv.includes('--backfill-metadata')
   if (direct && !apply) throw new Error('Invalid import mode')
   const skipArg = process.argv.find((argument) => argument.startsWith('--skip-studies='))
   const skip = skipArg ? Number(skipArg.slice('--skip-studies='.length)) : 0
@@ -407,8 +488,24 @@ async function main() {
   const destination = target.getContainerClient(containerName)
   console.log('Checking destination and reading legacy index...')
   if (!await destination.exists()) throw new Error('Destination container not initialized')
-  const plans = await loadPlans(source.getContainerClient('mri-index'))
+  const index = source.getContainerClient('mri-index')
+  const plans = await loadPlans(index)
   if (!plans.length) throw new Error('No MR studies found')
+  if (backfill) {
+    if (direct || skip || limit !== undefined) throw new Error('Invalid metadata backfill options')
+    const table = new TableClient(`https://${targetAccount}.table.core.windows.net`,
+      process.env.SYNC_TABLE_NAME || 'CJJournal', credentials)
+    const counts = { studies: plans.length, titles: 0, bodyRegions: 0, unmatched: 0, noLabels: 0, unchanged: 0, pending: 0, updated: 0 }
+    await concurrentMap(plans, async (plan) => {
+      plan.labels = await curatedLabels(index, plan)
+      if (plan.labels.examTitle) counts.titles++
+      if (plan.labels.bodyRegion) counts.bodyRegions++
+      const state = await backfillRecord(table, destination, plan, apply)
+      counts[state]++
+    }, apply ? 1 : CONCURRENCY)
+    console.log(JSON.stringify(counts))
+    return
+  }
   if (!apply) {
     console.log(`Checking source blobs for ${plans.length} MR studies...`)
     await validateSources(plans, source)
@@ -426,9 +523,10 @@ async function main() {
     : (changes) => push(api, changes)
   if (skip >= plans.length) throw new Error('Invalid study offset')
   const selected = plans.slice(skip, limit === undefined ? undefined : skip + limit)
-  for (const [index, plan] of selected.entries()) {
+  for (const [ordinal, plan] of selected.entries()) {
+    plan.labels = await curatedLabels(index, plan)
     await importStudy(plan, source, destination, api, writeAssets)
-    console.log(`Verified MR study ${skip + index + 1}/${plans.length} (${plan.references.length} images).`)
+    console.log(`Verified MR study ${skip + ordinal + 1}/${plans.length} (${plan.references.length} images).`)
   }
 }
 

@@ -1,0 +1,91 @@
+import { Activity, Cloud, Database, LogIn } from 'lucide-react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import {
+  browserProfiles,
+  normalizeBrowserProfile,
+  openBrowserProfile,
+  rememberBrowserProfile,
+  verifyBrowserCloud,
+  type BrowserCloudProfile,
+} from '../services/browserCloudProfile'
+import { clearRememberedBrowserLogin, readRememberedBrowserProfile, saveRememberedBrowserLogin } from '../services/rememberedBrowserLogin'
+
+export function BrowserWorkspaceGate({ children }: { children: ReactNode }) {
+  const [profiles] = useState(browserProfiles)
+  const [endpoint, setEndpoint] = useState(() => profiles[0]?.endpoint ?? window.location.origin)
+  const [username, setUsername] = useState(() => profiles[0]?.username ?? '')
+  const [password, setPassword] = useState('')
+  const [remember, setRemember] = useState(false)
+  const [restoring, setRestoring] = useState(true)
+  const [opened, setOpened] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    void readRememberedBrowserProfile().then(async (profile) => {
+      if (!active || !profile) return
+      await openBrowserProfile(profile, undefined, true)
+      if (active) setOpened(true)
+    }).catch(() => undefined).finally(() => {
+      if (active) setRestoring(false)
+    })
+    return () => { active = false }
+  }, [])
+
+  async function connect(profile: BrowserCloudProfile, offline = false) {
+    setBusy(true)
+    setError('')
+    try {
+      const normalized = normalizeBrowserProfile(profile)
+      const session = offline ? undefined : await verifyBrowserCloud(normalized, password)
+      if (!offline) {
+        if (remember) await saveRememberedBrowserLogin(normalized, password)
+        else await clearRememberedBrowserLogin()
+        rememberBrowserProfile(normalized)
+      }
+      await openBrowserProfile(normalized, session, !offline && remember)
+      if (!window.location.hash && !offline) window.history.replaceState(null, '', '#/settings')
+      setPassword('')
+      setOpened(true)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '无法打开档案')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!busy) void connect({ endpoint, username })
+  }
+
+  if (opened) return children
+  if (restoring) return <p className="startup-wait-screen" role="status">正在打开浏览器档案…</p>
+
+  return <main className="browser-entry">
+    <div className="browser-entry-intro">
+      <div className="brand"><span className="brand-mark"><Activity aria-hidden="true" /></span><span><strong>病程记</strong><small>CareJournal</small></span></div>
+      <h1>打开你的病程档案</h1>
+      <p>连接自己的服务器，在浏览器里查看、编辑和同步检查、治疗记录与图表。</p>
+      <p className="browser-entry-privacy"><Database aria-hidden="true" /> 浏览器为每个服务器和账号分别保留离线副本。不要在公用电脑上同步医疗记录或记住登录。</p>
+    </div>
+    <section className="card browser-entry-card" aria-labelledby="browser-connect-title">
+      <div className="section-heading"><h2 id="browser-connect-title"><Cloud aria-hidden="true" />连接个人服务器</h2></div>
+      <form className="settings-form-grid browser-connect-form" onSubmit={submit}>
+        <label>服务器 HTTPS 地址<input type="url" required autoCapitalize="none" autoCorrect="off" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} disabled={busy} /></label>
+        <label>用户名<input required autoCapitalize="none" autoCorrect="off" autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} disabled={busy} /></label>
+        <label>密码<input type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} disabled={busy} /></label>
+        <label className="browser-remember-login"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} disabled={busy} />在此浏览器记住登录</label>
+        <button className="button primary" disabled={busy} type="submit"><LogIn aria-hidden="true" />{busy ? '正在打开档案…' : '验证并打开'}</button>
+      </form>
+      {error && <p className="connection-status failed" role="alert">{error}</p>}
+      {profiles.length > 0 && <section className="browser-cached-profiles" aria-labelledby="browser-local-title">
+        <h3 id="browser-local-title">继续查看浏览器里的档案</h3>
+        {profiles.map((profile) => <button key={JSON.stringify(profile)} className="button secondary browser-profile-button" type="button" disabled={busy} onClick={() => void connect(profile, true)}>
+          <Database aria-hidden="true" /><span><strong>{profile.username}</strong><small>{profile.endpoint}</small></span><span>离线打开</span>
+        </button>)}
+      </section>}
+    </section>
+  </main>
+}

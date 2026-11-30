@@ -6,6 +6,7 @@ const isHarmonyBuild = process.env.CAREJOURNAL_HARMONY_BUILD === '1'
 export default defineConfig({
   plugins: [react()],
   base: './',
+  optimizeDeps: { entries: ['index.html'] },
   server: {
     host: '127.0.0.1',
     port: 14207,

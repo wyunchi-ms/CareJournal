@@ -21,7 +21,7 @@ const RULES: ReportTypeRule[] = [
   { code: 'tumor_marker', label: '肿瘤标志物', patterns: [/肿瘤标志/i, /肿瘤标记/i] },
   { code: 'thyroid', label: '甲状腺功能', patterns: [/甲状腺功能/i, /甲功/i] },
   { code: 'pathology', label: '病理检查', patterns: [/病理/i, /免疫组化/i] },
-  { code: 'mri', label: '磁共振（MRI）', patterns: [/磁共振/i, /(^|[^a-z])mri([^a-z]|$)/i] },
+  { code: 'mri', label: '磁共振（MRI）', patterns: [/磁共振|核磁/i, /(^|[^a-z])mri([^a-z]|$)/i] },
   { code: 'pet_ct', label: 'PET-CT', patterns: [/pet[\s-]*ct/i] },
   { code: 'ct', label: 'CT', patterns: [/计算机断层/i, /计算机体层/i, /(^|[^a-z])ct([^a-z]|$)/i] },
   { code: 'ultrasound', label: '超声检查', patterns: [/超声/i, /彩超/i, /b超/i] },

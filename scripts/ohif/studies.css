@@ -1,0 +1,7 @@
+.cj-study-archive { display: grid; gap: 4px; padding-bottom: 4px; }
+.cj-study-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 6px 22px 6px 8px; border-radius: 4px; background: #0e1628; color: #e1ebff; text-align: left; font-size: .8125rem; line-height: 1.4; }
+.cj-study-row:hover { background: #1a2c4e; }
+.cj-study-row:focus-visible { outline: 2px solid #8cc9ff; outline-offset: -2px; }
+.cj-study-meta { display: grid; min-width: 0; }
+.cj-study-meta small { overflow: hidden; color: #a4b8db; font-size: inherit; text-overflow: ellipsis; white-space: nowrap; }
+.cj-study-region { max-width: 6rem; color: #a4b8db; font-size: .75rem; text-align: right; overflow-wrap: anywhere; }

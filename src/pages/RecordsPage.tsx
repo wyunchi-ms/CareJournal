@@ -1,7 +1,7 @@
 import { format, parseISO } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
 import { FileImage, FileUp, Plus, RefreshCw, Save, ScanLine, Search, Trash2, X } from 'lucide-react'
-import { useDeferredValue, useMemo, useState } from 'react'
+import { useDeferredValue, useMemo, useState, useSyncExternalStore } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ChoicePicker } from '../components/ChoicePicker'
 import { IndicatorTrendDetail } from '../components/ChartDetail'
@@ -12,6 +12,7 @@ import { DetailEditButton, Modal } from '../components/Modal'
 import { ImagePreview } from '../components/ImagePreview'
 import { PdfPreview } from '../components/PdfPreview'
 import { DicomPreview } from '../components/DicomPreview'
+import type { OhifExam } from '../components/OhifViewer'
 import { RecordFilterPicker } from '../components/RecordFilterPicker'
 import { RecordSummaryContent } from '../components/RecordSummaryContent'
 import { RecordIndicatorEditor } from '../components/RecordIndicatorEditor'
@@ -20,8 +21,10 @@ import { SwipeableListItem } from '../components/SwipeableListItem'
 import { REPORT_TYPES } from '../data/reportTypeAliases'
 import { sha256 } from '../services/images'
 import { storedImageSource } from '../services/imageStorage'
-import { flagLabel, recordDisplayType, referenceRangeText, resultText } from '../services/recordDisplay'
+import { flagLabel, isMriRecord, recordDisplayBodyRegion, recordDisplayTitle, recordDisplayType, referenceRangeText, resultText } from '../services/recordDisplay'
 import { editedIndicator, indicatorDraft, type IndicatorDraft } from '../services/indicatorEditing'
+import { getBrowserCloudProfile } from '../services/browserCloudProfile'
+import { isDicomImage } from '../services/dicomSource'
 import { useApp } from '../store/AppContext'
 import { newId, type ExamRecord, type LabIndicator } from '../types'
 
@@ -29,6 +32,18 @@ interface TypeGroup {
   label: string
   count: number
   aliases: string[]
+}
+
+const wideRecordsQuery = '(min-width: 1280px)'
+function subscribeWideRecords(update: () => void) {
+  const media = getBrowserCloudProfile() && window.matchMedia?.(wideRecordsQuery)
+  if (!media) return () => undefined
+  media.addEventListener('change', update)
+  return () => media.removeEventListener('change', update)
+}
+
+function isWideBrowserRecords() {
+  return Boolean(getBrowserCloudProfile() && window.matchMedia?.(wideRecordsQuery).matches)
 }
 
 function RecordEditForm({ record, onCancel, onSaved }: { record: ExamRecord; onCancel: () => void; onSaved: (record: ExamRecord) => void }) {
@@ -103,7 +118,7 @@ function RecordEditForm({ record, onCancel, onSaved }: { record: ExamRecord; onC
   </form>
 }
 
-function RecordDetail({ record, onClose, onRecognized, onOpenRecord }: { record: ExamRecord; onClose: () => void; onRecognized: (record: ExamRecord) => void; onOpenRecord: (record: ExamRecord) => void }) {
+function RecordDetail({ record, mriExams, onClose, onRecognized, onOpenRecord }: { record: ExamRecord; mriExams: OhifExam[]; onClose: () => void; onRecognized: (record: ExamRecord) => void; onOpenRecord: (record: ExamRecord) => void }) {
   const { deleteRecord, rerecognizeRecord } = useApp()
   const [deleteConfirming, setDeleteConfirming] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -111,22 +126,19 @@ function RecordDetail({ record, onClose, onRecognized, onOpenRecord }: { record:
   const [recognizing, setRecognizing] = useState(false)
   const [recognizeError, setRecognizeError] = useState('')
   const [trendIndicator, setTrendIndicator] = useState<LabIndicator | null>(null)
-  const imageGroups = useMemo(() => {
-    const groups = new Map<string, typeof record.images>()
-    for (const image of record.images) {
-      const dicom = image.mimeType === 'application/dicom' || /\.(?:dcm|dicom)$/i.test(image.name)
-      const path = image.relativePath?.replace(/\\/g, '/')
-      const folder = path?.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
-      const legacySeries = !folder && /^序列\s*(\d+)\s*·\s*影像\s*\d+\.(?:dcm|dicom)$/i.exec(image.name)?.[1]
-      const key = dicom
-        ? folder ? `dicom:folder:${folder}` : legacySeries ? `dicom:legacy:${legacySeries}` : 'dicom:other'
-        : `file:${image.id}`
-      const group = groups.get(key) ?? []
-      group.push(image)
-      groups.set(key, group)
+  const dicomImages = useMemo(() => record.images.filter(isDicomImage), [record.images])
+  const reportImages = record.images.filter((image) => !isDicomImage(image))
+  const mri = isMriRecord(record)
+  const bodyRegion = recordDisplayBodyRegion(record)
+  const viewer = dicomImages.length > 0 && <DicomPreview key={record.id} images={dicomImages}
+    archive={mri ? { initialId: record.id, exams: mriExams } : undefined} />
+  const reportFiles = reportImages.length > 0 && <div className="image-gallery">{reportImages.map((image) => {
+    const source = storedImageSource(image)
+    if (image.mimeType === 'application/pdf' || /\.pdf$/i.test(image.name)) {
+      return <PdfPreview key={image.id} src={source} image={image} name={image.name} description="PDF 检查报告" className="record-pdf-file" />
     }
-    return [...groups.values()]
-  }, [record])
+    return <ImagePreview key={image.id} src={source} image={image} alt={`检查报告：${image.name}`} />
+  })}</div>
 
   async function confirmDelete() {
     setDeleting(true)
@@ -154,8 +166,8 @@ function RecordDetail({ record, onClose, onRecognized, onOpenRecord }: { record:
   }
 
   return <div className="record-detail">
-    <div className="detail-summary"><div><span>检查日期</span><strong>{record.sampleDate || '日期未识别'}</strong></div><div><span>医院</span><strong title={record.hospital || '未记录'}>{record.hospital || '未记录'}</strong></div></div>
-    <section>
+    <div className="detail-summary"><div><span>检查日期</span><strong>{record.sampleDate || '日期未识别'}</strong></div><div><span>医院</span><strong title={record.hospital || '未记录'}>{record.hospital || '未记录'}</strong></div>{bodyRegion && <div><span>检查部位</span><strong>{bodyRegion}</strong></div>}</div>
+    {(!mri || record.indicators.length > 0) && <section>
       <div className="record-section-heading"><h3>指标明细 <small>{record.indicators.length} 项</small></h3></div>
       {record.indicators.length ? <div className="indicator-table-wrap">
         <table className="indicator-table">
@@ -171,22 +183,19 @@ function RecordDetail({ record, onClose, onRecognized, onOpenRecord }: { record:
           </tr>)}</tbody>
         </table>
       </div> : <p className="muted-text">这份报告没有结构化数值指标。</p>}
-    </section>
+    </section>}
     {trendIndicator && <IndicatorTrendDetail indicator={trendIndicator} onClose={() => setTrendIndicator(null)} onOpenRecord={onOpenRecord} />}
-    {record.images.length > 0 && <section><h3>原始文件</h3>{imageGroups.some((group) => group[0].mimeType === 'application/dicom' || /\.(?:dcm|dicom)$/i.test(group[0].name)) && <p className="muted-text">点击 DICOM 序列在线阅片；打开过的影像会缓存在本机。</p>}<div className="image-gallery">{imageGroups.map((group) => {
-      const image = group[0]
-      const source = storedImageSource(image)
-      if (image.mimeType === 'application/dicom' || /\.(?:dcm|dicom)$/i.test(image.name)) {
-        return <DicomPreview key={image.id} image={image} images={group} />
-      }
-      if (image.mimeType === 'application/pdf' || /\.pdf$/i.test(image.name)) {
-        return source
-          ? <PdfPreview key={image.id} src={source} image={image} name={image.name} description="PDF 检查报告" className="record-pdf-file" />
-          : <PdfPreview key={image.id} src="" image={image} name={image.name} description="PDF 检查报告" className="record-pdf-file" />
-      }
-      return <ImagePreview key={image.id} src={source} image={image} alt={`检查报告：${image.name}`} />
-    })}</div></section>}
-    {record.summary && <section className="report-conclusion"><h3>报告结论</h3><p className="summary-text">{record.summary}</p></section>}
+    {mri ? <>
+      <section className="report-conclusion"><h3>核磁报告</h3>
+        {record.summary && <p className="summary-text">{record.summary}</p>}
+        {reportFiles}
+        {!record.summary && !reportImages.length && <p className="muted-text">未附报告</p>}
+      </section>
+      {viewer && <div>{viewer}</div>}
+    </> : <>
+      {record.images.length > 0 && <section><h3>原始文件</h3>{viewer}{reportFiles}</section>}
+      {record.summary && <section className="report-conclusion"><h3>报告结论</h3><p className="summary-text">{record.summary}</p></section>}
+    </>}
     {recognizeError && <p className="form-error record-detail-action-error" role="alert">{recognizeError}</p>}
     <div className="record-detail-actions">
       <button className="icon-button danger" aria-label="删除记录" title="删除记录" onClick={() => setDeleteConfirming(true)}><Trash2 aria-hidden="true" /></button>
@@ -208,6 +217,8 @@ function RecordDetail({ record, onClose, onRecognized, onOpenRecord }: { record:
 
 export function RecordsPage() {
   const { records, deleteRecord } = useApp()
+  const browser = Boolean(getBrowserCloudProfile())
+  const wide = useSyncExternalStore(subscribeWideRecords, isWideBrowserRecords, () => false)
   const location = useLocation()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -219,6 +230,10 @@ export function RecordsPage() {
   const deferredQuery = useDeferredValue(query.trim().toLowerCase())
   const [selectedTypes, setSelectedTypes] = useState<string[]>([])
   const [selectedHospitals, setSelectedHospitals] = useState<string[]>([])
+  const [fromDate, setFromDate] = useState('')
+  const [toDate, setToDate] = useState('')
+  const [department, setDepartment] = useState('')
+  const [attachment, setAttachment] = useState('')
   const [selected, setSelected] = useState<ExamRecord | null>(() =>
     requestedRecordId ? records.find((record) => record.id === requestedRecordId) ?? null : null)
   const [editing, setEditing] = useState(false)
@@ -227,6 +242,16 @@ export function RecordsPage() {
   const [deletingRecordIds, setDeletingRecordIds] = useState<string[]>([])
   const [listDeleteBusy, setListDeleteBusy] = useState(false)
   const [listDeleteError, setListDeleteError] = useState('')
+
+  const mriExams = useMemo(() => records.filter(isMriRecord)
+    .sort((a, b) => b.sampleDate.localeCompare(a.sampleDate))
+    .map((record) => ({
+      id: record.id,
+      date: record.sampleDate,
+      title: recordDisplayTitle(record),
+      bodyRegion: recordDisplayBodyRegion(record) ?? '',
+      images: record.images.filter(isDicomImage),
+    })).filter((exam) => exam.images.length > 0), [records])
 
   const typeGroups = useMemo<TypeGroup[]>(() => {
     const groups = new Map<string, { count: number; aliases: Set<string> }>()
@@ -252,14 +277,21 @@ export function RecordsPage() {
   }, [records])
   const mriGroup = typeGroups.find((group) => group.label === '磁共振（MRI）')
   const mriSelected = selectedTypes.length === 1 && selectedTypes[0] === mriGroup?.label
+  const departments = useMemo(() => [...new Set(records.map((record) => record.department?.trim()).filter(Boolean))]
+    .sort((a, b) => a!.localeCompare(b!, 'zh-CN')), [records])
 
   const filtered = useMemo(() => records.filter((record) => {
     const normalizedType = recordDisplayType(record)
     if (selectedTypes.length && !selectedTypes.includes(normalizedType)) return false
     if (selectedHospitals.length && !selectedHospitals.includes(record.hospital?.trim() ?? '')) return false
-    if (deferredQuery && ![normalizedType, record.reportType, record.hospital, record.department, record.summary, ...record.indicators.map((item) => item.rawName)].filter(Boolean).join(' ').toLowerCase().includes(deferredQuery)) return false
+    if ((fromDate && record.sampleDate < fromDate) || (toDate && (!record.sampleDate || record.sampleDate > toDate))) return false
+    if (department && record.department?.trim() !== department) return false
+    if (attachment === 'attached' && !record.images.length) return false
+    if (attachment === 'none' && record.images.length) return false
+    if (attachment === 'dicom' && !record.images.some(isDicomImage)) return false
+    if (deferredQuery && ![normalizedType, record.reportType, record.examTitle, recordDisplayBodyRegion(record), record.bodyRegion, record.hospital, record.department, record.summary, ...record.indicators.map((item) => item.rawName)].filter(Boolean).join(' ').toLowerCase().includes(deferredQuery)) return false
     return true
-  }).sort((a, b) => b.sampleDate.localeCompare(a.sampleDate)), [records, selectedTypes, selectedHospitals, deferredQuery])
+  }).sort((a, b) => b.sampleDate.localeCompare(a.sampleDate)), [records, selectedTypes, selectedHospitals, deferredQuery, fromDate, toDate, department, attachment])
 
   const dateGroups = useMemo(() => {
     const groups = new Map<string, ExamRecord[]>()
@@ -320,6 +352,16 @@ export function RecordsPage() {
       />
       <Link className="icon-button records-import-button" to="/import" aria-label="导入报告" title="导入报告"><FileUp /></Link>
     </section>}
+    {browser && records.length > 0 && <details className="card records-advanced">
+      <summary>更多筛选{(fromDate || toDate || department || attachment) && '（已选）'}</summary>
+      <div className="settings-form-grid">
+        <label>起始日期<input type="date" value={fromDate} max={toDate || undefined} onChange={(event) => setFromDate(event.target.value)} /></label>
+        <label>结束日期<input type="date" value={toDate} min={fromDate || undefined} onChange={(event) => setToDate(event.target.value)} /></label>
+        <label>科室<select value={department} onChange={(event) => setDepartment(event.target.value)}><option value="">不限</option>{departments.map((item) => <option key={item}>{item}</option>)}</select></label>
+        <label>原始文件<select value={attachment} onChange={(event) => setAttachment(event.target.value)}><option value="">不限</option><option value="attached">有附件</option><option value="none">无附件</option><option value="dicom">有 DICOM 原件</option></select></label>
+      </div>
+      {(fromDate || toDate || department || attachment) && <button className="text-button" type="button" onClick={() => { setFromDate(''); setToDate(''); setDepartment(''); setAttachment('') }}>清除更多筛选</button>}
+    </details>}
     {mriGroup && <button type="button" className="button secondary records-mri-shortcut" aria-pressed={mriSelected} onClick={() => {
       setSelectedTypes(mriSelected ? [] : [mriGroup.label])
       if (!mriSelected) setSelectedHospitals([])
@@ -335,6 +377,7 @@ export function RecordsPage() {
       <button type="button" className="button danger ghost" disabled={!selectedRecordIds.length} onClick={() => setDeletingRecordIds(selectedRecordIds)}><Trash2 />删除</button>
       <button type="button" className="text-button" onClick={() => { setListEditMode(false); setSelectedRecordIds([]) }}>完成</button>
     </div>}
+    <div className={wide && selected ? 'browser-records-split' : undefined}>
     <section className="record-list card">
       {records.length > 0 && <div className="section-heading"><h2>记录列表</h2><div className="record-list-heading-actions"><small>显示 {filtered.length} 条</small><IndicatorOrganizer /></div></div>}
       {filtered.length === 0 && (records.length === 0
@@ -347,10 +390,10 @@ export function RecordsPage() {
           return <div className="record-day-group" id={group.targetId} key={group.date}>
             <h3 className="record-day-heading"><strong>{date ? format(date, 'yyyy年M月d日') : '日期未识别'}</strong>{date && <span>{format(date, 'EEEE', { locale: zhCN })}</span>}<small>{group.records.length} 份</small></h3>
             {group.records.map((record) => {
-              const normalizedType = recordDisplayType(record)
+              const title = recordDisplayTitle(record)
               return <SwipeableListItem
                 itemId={record.id}
-                label={normalizedType}
+                label={title}
                 className="record-row-container"
                 surfaceClassName={`record-row-surface${listEditMode ? ' editing' : ''}`}
                 editMode={listEditMode}
@@ -358,15 +401,15 @@ export function RecordsPage() {
                 actions={[{
                   id: 'delete',
                   label: '删除',
-                  accessibilityLabel: `删除检查记录：${normalizedType}`,
+                  accessibilityLabel: `删除检查记录：${title}`,
                   icon: <Trash2 />,
                   tone: 'danger',
                   onSelect: () => setDeletingRecordIds([record.id]),
                 }]}
                 key={record.id}
               >
-                {listEditMode && <label className="record-row-select" aria-label={`选择 ${normalizedType}`}><input type="checkbox" checked={selectedRecordIds.includes(record.id)} onChange={() => setSelectedRecordIds((current) => current.includes(record.id) ? current.filter((id) => id !== record.id) : [...current, record.id])} /></label>}
-                <button className="record-row" onClick={() => {
+                {listEditMode && <label className="record-row-select" aria-label={`选择 ${title}`}><input type="checkbox" checked={selectedRecordIds.includes(record.id)} onChange={() => setSelectedRecordIds((current) => current.includes(record.id) ? current.filter((id) => id !== record.id) : [...current, record.id])} /></label>}
+                <button className="record-row" aria-pressed={wide ? selected?.id === record.id : undefined} onClick={() => {
                   if (listEditMode) setSelectedRecordIds((current) => current.includes(record.id) ? current.filter((id) => id !== record.id) : [...current, record.id])
                   else { setSelected(record); setEditing(false) }
                 }}><RecordSummaryContent record={record} /></button>
@@ -376,8 +419,19 @@ export function RecordsPage() {
         })}
       </div>
     </section>
-    {dateGroups.length > 0 && <DateFastScroller items={dateGroups.map(({ date, targetId }) => ({ date: date || '日期未识别', targetId }))} />}
-    {selected && <Modal title={editing ? '编辑检查报告' : recordDisplayType(selected)} onClose={closeRecordDetail} wide swipeToClose={!editing} hideClose={!editing} headerAction={!editing ? <DetailEditButton label="编辑报告" onClick={() => setEditing(true)} /> : undefined}>{editing ? <RecordEditForm record={selected} onCancel={() => setEditing(false)} onSaved={(updated) => { setSelected(updated); setEditing(false) }} /> : <RecordDetail record={selected} onClose={closeRecordDetail} onRecognized={setSelected} onOpenRecord={setSelected} />}</Modal>}
+    {selected && wide && <section className="card browser-records-detail" aria-labelledby="browser-records-detail-title">
+      <div className="section-heading">
+        <h2 id="browser-records-detail-title">{editing ? '编辑检查报告' : recordDisplayTitle(selected)}</h2>
+        <div className="record-list-heading-actions">
+          {!editing && <DetailEditButton label="编辑报告" onClick={() => setEditing(true)} />}
+          <button type="button" className="icon-button" aria-label="关闭详情" onClick={closeRecordDetail}><X aria-hidden="true" /></button>
+        </div>
+      </div>
+      {editing ? <RecordEditForm record={selected} onCancel={() => setEditing(false)} onSaved={(updated) => { setSelected(updated); setEditing(false) }} /> : <RecordDetail record={selected} mriExams={mriExams} onClose={closeRecordDetail} onRecognized={setSelected} onOpenRecord={setSelected} />}
+    </section>}
+    </div>
+    {dateGroups.length > 0 && !(wide && selected) && <DateFastScroller items={dateGroups.map(({ date, targetId }) => ({ date: date || '日期未识别', targetId }))} />}
+    {selected && !wide && <Modal title={editing ? '编辑检查报告' : recordDisplayTitle(selected)} onClose={closeRecordDetail} wide swipeToClose={!editing} hideClose={!editing} headerAction={!editing ? <DetailEditButton label="编辑报告" onClick={() => setEditing(true)} /> : undefined}>{editing ? <RecordEditForm record={selected} onCancel={() => setEditing(false)} onSaved={(updated) => { setSelected(updated); setEditing(false) }} /> : <RecordDetail record={selected} mriExams={mriExams} onClose={closeRecordDetail} onRecognized={setSelected} onOpenRecord={setSelected} />}</Modal>}
     {deletingRecordIds.length > 0 && <ConfirmSheet
       title={deletingRecordIds.length > 1 ? '批量删除检查记录' : '删除检查记录'}
       message={`确定删除选中的 ${deletingRecordIds.length} 份检查记录吗？`}

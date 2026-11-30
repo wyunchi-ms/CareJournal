@@ -5,13 +5,21 @@ import { AppProvider } from './store/AppContext'
 import App from './App'
 import './styles.css'
 import { LanSyncPanel } from './components/LanSyncPanel'
+import { BrowserWorkspaceGate } from './components/BrowserWorkspaceGate'
+
+const browserBuild = import.meta.env.VITE_CAREJOURNAL_BROWSER === '1'
+const app = <HashRouter>
+  <AppProvider>
+    <App lanSyncPanel={browserBuild ? undefined : <LanSyncPanel />} />
+  </AppProvider>
+</HashRouter>
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <HashRouter>
-      <AppProvider>
-        <App lanSyncPanel={<LanSyncPanel />} />
-      </AppProvider>
-    </HashRouter>
+    {browserBuild ? <BrowserWorkspaceGate>{app}</BrowserWorkspaceGate> : app}
   </StrictMode>,
 )
+
+if (browserBuild && 'serviceWorker' in navigator) {
+  void navigator.serviceWorker.register('./sw.js').catch(() => undefined)
+}

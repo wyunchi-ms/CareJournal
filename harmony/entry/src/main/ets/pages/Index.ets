@@ -1,6 +1,7 @@
 import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
 import { CareJournalBridge } from '../bridge/CareJournalBridge';
+import { interceptOhifAsset } from '../services/OhifAssets';
 
 @Entry
 @Component
@@ -10,15 +11,15 @@ struct Index {
   private controller: webview.WebviewController = new webview.WebviewController();
   private splashStartedAt: number = Date.now();
   private splashDismissScheduled: boolean = false;
-  private bridge: CareJournalBridge = new CareJournalBridge(
-    getContext(this) as common.UIAbilityContext
-  );
+  private abilityContext: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+  private bridge: CareJournalBridge = new CareJournalBridge(this.abilityContext);
 
   private bridgeMethods: string[] = [
     'getPlatformInfo',
     'appReady',
     'exitApp',
     'listEntities',
+    'getEntity',
     'putEntity',
     'putEntities',
     'removeEntity',
@@ -86,6 +87,8 @@ struct Index {
           .domStorageAccess(true)
           .databaseAccess(true)
           .fileAccess(true)
+          // ArkWeb expects null to pass through despite the callback's non-null type.
+          .onInterceptRequest((event) => interceptOhifAsset(this.abilityContext, event.request)!)
           .onConsole((event) => {
             if (event) {
               console.info(

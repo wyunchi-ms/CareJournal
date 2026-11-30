@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildLegacyRecord, planLegacyManifest } from './import-legacy-mri.mjs'
+import { buildLegacyRecord, fillMissingLegacyLabels, legacyLabels, planLegacyManifest } from './import-legacy-mri.mjs'
 
 function manifest(modality = 'MR') {
   const uid = '1.2.840.113619.2.1'
@@ -49,4 +49,16 @@ test('skips non-MR studies and rejects incomplete MR image associations', () => 
   const wrongStudy = manifest()
   wrongStudy.manifest.studies[0].series[0].instances[0].metadata.StudyInstanceUID = '1.2.3'
   assert.throws(() => planLegacyManifest(wrongStudy), /Unmatched MR instance/)
+})
+
+test('imports curated title and anatomy without treating the legacy location as anatomy or overwriting edits', () => {
+  const plan = planLegacyManifest(manifest())
+  plan.labels = legacyLabels({ title: ' Follow-up ', bodyRegion: ' Head ', location: 'Not anatomy' })
+  const record = buildLegacyRecord(plan, ['a'.repeat(64), 'b'.repeat(64)])
+  assert.equal(record.examTitle, 'Follow-up')
+  assert.equal(record.bodyRegion, 'Head')
+  assert.deepEqual(fillMissingLegacyLabels(record, plan.labels), {})
+  assert.deepEqual(fillMissingLegacyLabels({ reportType: 'MRI', examTitle: 'Edited' }, plan.labels), { bodyRegion: 'Head' })
+  assert.deepEqual(fillMissingLegacyLabels({ reportType: 'User report name', bodyRegion: 'Edited' }, plan.labels), {})
+  assert.deepEqual(legacyLabels({ location: 'Not anatomy' }), { examTitle: '', bodyRegion: '' })
 })

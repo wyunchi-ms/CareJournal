@@ -4,6 +4,9 @@
 /.sisyphus/
 /build/
 /dist/
+/dist-browser/
+/azure-sync/browser/
+/public/ohif/
 /.gradle/
 /.gradle-local/
 /.android/

@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import type { ExamRecord, OcrQueueItem, ReimbursementPlan, StoredImage } from '../types'
+import type { ExamRecord, MediaAsset, OcrQueueItem, ReimbursementPlan, StoredImage } from '../types'
+import { repository } from '../db/repository'
 import { ensureStoredImageVisualFingerprint, storedImageIdentity } from './images'
 import { getHarmonyBridge, isHarmonyPlatform, parseHarmonyResult } from '../platform/harmonyBridge'
 import { isTauriPlatform, tauriConvertFileSrc, tauriInvoke } from '../platform/tauriBridge'
@@ -165,6 +166,10 @@ export async function garbageCollectNativeImages(records: ExamRecord[], jobs: Oc
         if (attachment.storagePath) storagePaths.add(attachment.storagePath)
       }
     }
+  }
+  // Cloud downloads update the asset row without rewriting record references.
+  for (const asset of await repository.list<MediaAsset>('asset')) {
+    if (asset.storagePath) storagePaths.add(asset.storagePath)
   }
   if (isHarmonyPlatform()) {
     return getHarmonyBridge().garbageCollectImages(JSON.stringify([...storagePaths]))
