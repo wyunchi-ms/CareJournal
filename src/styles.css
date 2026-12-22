@@ -1777,104 +1777,44 @@ legend { margin-bottom: 8px; color: var(--muted); font-size: .78rem; font-weight
   border-radius: 999px;
 }
 
-/* --- Editorial Agenda Date Hero & Tinted Event Cards --- */
+/* --- Agenda List Card (Direct Event List) --- */
 .agenda.card {
-  padding: 18px 16px;
+  padding: 14px;
   border-radius: 24px;
 }
 
-.agenda-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border);
-}
-
-.agenda-date-hero {
-  margin: 0;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.agenda-day-num {
-  min-width: 48px;
-  height: 48px;
-  display: inline-grid;
-  place-items: center;
-  border-radius: 15px;
-  font-size: 1.72rem;
-  font-weight: 850;
-  line-height: 1;
-  letter-spacing: -0.045em;
-  color: var(--primary-strong);
-  background: color-mix(in srgb, var(--primary) 11%, var(--surface-alt));
-  box-shadow: inset 0 1px 0 var(--glass-border);
-}
-
-.agenda-day-meta {
-  display: grid;
-  gap: 2px;
-}
-
-.agenda-day-meta strong {
-  font-size: 1.02rem;
-  font-weight: 800;
-  letter-spacing: -0.015em;
-  color: var(--text);
-}
-
-.agenda-day-meta small {
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.agenda-count {
-  padding: 4px 11px;
-  border-radius: 999px;
-  font-size: 0.76rem;
-  font-weight: 800;
-  color: var(--primary-strong);
-  background: color-mix(in srgb, var(--primary) 12%, var(--surface-alt));
-}
-
-.event-list {
-  display: grid;
+.agenda .agenda-list {
+  margin-top: 0;
   gap: 10px;
 }
 
-.event-row {
-  border-radius: 18px;
-  border: 1px solid color-mix(in srgb, var(--event-color, var(--primary)) 20%, var(--border));
-  overflow: hidden;
+.agenda-edit-toolbar + .agenda-list {
+  margin-top: 10px;
+}
+
+.agenda-item-row {
+  border-radius: 16px;
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-sm);
-  transition: transform 140ms var(--ease-out), box-shadow 200ms var(--ease-out);
+  overflow: hidden;
+  transition: transform 140ms var(--ease-out), border-color 180ms var(--ease-out), box-shadow 200ms var(--ease-out);
 }
 
-.event-row .event-row-surface {
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--event-color, var(--primary)) 7%, var(--surface)) 0%,
-    var(--surface) 44%
-  );
-  border-radius: 17px;
+.agenda-item-surface {
+  border-radius: 15px;
 }
 
-.event-row .event-accent {
-  width: 4px;
-  border-radius: 999px;
+.agenda-item {
+  border-radius: 15px;
+  transition: background-color 180ms var(--ease-out), transform 140ms var(--ease-out);
 }
 
-.event-row-main {
-  transition: background-color 180ms var(--ease-out);
-}
-
-.event-row-main:active {
+.agenda-item:active {
   transform: scale(0.985);
+}
+
+.agenda-marker {
+  border-radius: 999px;
 }
 
 /* --- Editorial Treatment Timeline (Large Scale Year Anchors & Glowing Rail) --- */
@@ -2365,15 +2305,8 @@ legend { margin-bottom: 8px; color: var(--muted); font-size: .78rem; font-weight
   }
 
   .agenda.card {
-    padding: 14px 13px;
+    padding: 12px;
     border-radius: 22px;
-  }
-
-  .agenda-day-num {
-    min-width: 44px;
-    height: 44px;
-    font-size: 1.52rem;
-    border-radius: 14px;
   }
 
   .modal-backdrop {

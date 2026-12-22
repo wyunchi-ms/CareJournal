@@ -541,17 +541,7 @@ export function CalendarPage() {
           </div>
         </section>
         <section className="agenda card" aria-label="选中日期的事件">
-          <div className="section-heading agenda-heading">
-            <h2 className="agenda-date-hero tabular-nums">
-              <span className="sr-only">{format(parseISO(selectedDate), 'M月d日 EEEE', { locale: zhCN })}</span>
-              <span className="agenda-day-num" aria-hidden="true">{format(parseISO(selectedDate), 'd')}</span>
-              <span className="agenda-day-meta" aria-hidden="true">
-                <strong>{format(parseISO(selectedDate), 'yyyy年M月')}</strong>
-                <small>{format(parseISO(selectedDate), 'EEEE', { locale: zhCN })}</small>
-              </span>
-            </h2>
-            {selectedEvents.length > 0 && <span className="agenda-count tabular-nums">{selectedEvents.length} 项</span>}
-          </div>
+          <h2 className="sr-only">{format(parseISO(selectedDate), 'M月d日 EEEE', { locale: zhCN })}</h2>
           {agendaEditMode && <div className="list-edit-toolbar agenda-edit-toolbar" aria-label="批量管理病程事件">
             <label className="selection-control"><input type="checkbox" checked={selectedEvents.length > 0 && selectedEvents.every((event) => selectedAgendaIds.includes(event.id))} onChange={(event) => setSelectedAgendaIds(event.target.checked ? selectedEvents.map((item) => item.id) : [])} /><span>全选</span></label>
             <span>已选 {selectedAgendaIds.length} 项</span>
