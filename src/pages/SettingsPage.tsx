@@ -1,4 +1,4 @@
-import { AlertTriangle, Archive, Check, CheckCircle2, ChevronRight, Download, Eye, EyeOff, Globe2, KeyRound, Moon, ScanText, ShieldCheck, Sun, Upload } from 'lucide-react'
+import { Archive, Check, CheckCircle2, ChevronRight, Download, Eye, EyeOff, Globe2, KeyRound, Moon, ScanText, ShieldCheck, Sun, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { ChoicePicker } from '../components/ChoicePicker'
 import { CloudSyncPanel } from '../components/CloudSyncPanel'
@@ -19,8 +19,6 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
   const { preferences, savePreferences, events, chemotherapyTemplates, records, pins, reimbursementPlans, restoreBackup } = useApp()
   const [form, setForm] = useState(preferences)
   const [llmExpanded, setLlmExpanded] = useState(() => window.location.hash.endsWith('#llm-settings'))
-  const [privacyExpanded, setPrivacyExpanded] = useState(false)
-  const [displayExpanded, setDisplayExpanded] = useState(false)
   const [localeExpanded, setLocaleExpanded] = useState(false)
   const [localeMessage, setLocaleMessage] = useState('')
   const [backupExpanded, setBackupExpanded] = useState(false)
@@ -177,15 +175,6 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
         expanded={llmExpanded}
         onToggle={() => setLlmExpanded((value) => !value)}
       >
-        <div className={`callout llm-data-notice${form.localPrivacyOcrEnabled ? '' : ' warning'}`}>
-          {form.localPrivacyOcrEnabled ? <ShieldCheck /> : <AlertTriangle />}
-          <span>
-            <strong>{form.localPrivacyOcrEnabled ? '当前会先在本机脱敏' : '当前图片识别会发送原图'}</strong>
-            <small>{form.localPrivacyOcrEnabled
-              ? '图片和 PDF 会先在本机提取并尝试删除身份信息，仅将处理后的文字发送给你配置的 LLM。'
-              : '只有主动识别时才会发送；PDF 会在本机提取文字后发送。需要降低暴露范围时，请开启下方本地脱敏。'}</small>
-          </span>
-        </div>
         <div className="llm-provider-mobile">
           <ChoicePicker
             label="模型服务商"
@@ -214,14 +203,15 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
             <div className="llm-provider-form">
               <label>API Key<span className="password-input"><input type={showKey ? 'text' : 'password'} value={activeProviderSettings.apiKey} onChange={(e) => updateProvider('apiKey', e.target.value)} autoComplete="off" /><button type="button" className="icon-button" onClick={() => setShowKey((value) => !value)} aria-label={showKey ? '隐藏密钥' : '显示密钥'} title={showKey ? '隐藏密钥' : '显示密钥'}>{showKey ? <EyeOff /> : <Eye />}</button></span></label>
               <label>API 地址<input type="url" value={activeProviderSettings.endpoint} onChange={(e) => updateProvider('endpoint', e.target.value)} placeholder={activeProvider.endpointPlaceholder} /></label>
-              <label>模型<input value={activeProviderSettings.model} onChange={(e) => updateProvider('model', e.target.value)} placeholder={activeProvider.modelPlaceholder} /><small>{activeProvider.id === 'azure-openai' ? '填写 Azure 中的部署名称；API 地址以 /openai/v1 结尾，不再需要 API Version。' : '一个服务商只使用这里填写的一个模型。模型需要支持图片时，请在服务商控制台选择视觉模型。'}</small></label>
+              <label>模型<input value={activeProviderSettings.model} onChange={(e) => updateProvider('model', e.target.value)} placeholder={activeProvider.modelPlaceholder} />{activeProvider.id === 'azure-openai' && <small>填写 Azure 部署名称，地址以 /openai/v1 结尾。</small>}</label>
             </div>
-            <p className="llm-model-note">如果所选模型不支持图片，可开启下方 PaddleOCR 本地脱敏，应用会先提取文字再交给模型整理。</p>
             {connectionMessage && <p className={`connection-status ${connectionStatus}`} role="status">{connectionStatus === 'success' && <CheckCircle2 />}{connectionMessage}</p>}
             <div className="form-actions"><button className="button secondary" onClick={() => void test()} disabled={connectionStatus === 'testing'}>测试连接</button><button className="button primary" onClick={() => void save()}>保存配置</button></div>
           </div>
         </div>
-        <label className="privacy-ocr-setting"><span className="settings-icon"><ScanText /></span><span><strong>PaddleOCR 本地脱敏</strong><small>先在设备上提取文字并删除患者姓名、病案号、住院号、身份证号和电话等信息；医院与科室会保留。开启后，原始图片不会发送给 LLM。</small></span><input type="checkbox" aria-label="PaddleOCR 本地脱敏" checked={form.localPrivacyOcrEnabled} onChange={(e) => setForm((current) => ({ ...current, localPrivacyOcrEnabled: e.target.checked }))} /></label>
+        <label className="privacy-ocr-setting"><span className="settings-icon"><ScanText /></span><span><strong>PaddleOCR 本地脱敏</strong><small>{form.localPrivacyOcrEnabled
+          ? '已开启：图片与 PDF 仅在本机提取并移除身份信息后发送，不上传原图。'
+          : '未开启时图片识别会发送原图；开启后先在本机脱敏提取文字，亦支持非视觉模型。'}</small></span><input type="checkbox" aria-label="PaddleOCR 本地脱敏" checked={form.localPrivacyOcrEnabled} onChange={(e) => setForm((current) => ({ ...current, localPrivacyOcrEnabled: e.target.checked }))} /></label>
       </SettingsCollapsibleCard>
       <CloudSyncPanel onEnabledChange={(cloudSyncEnabled) => setForm((current) => ({ ...current, cloudSyncEnabled }))} />
       {!lanSyncManagedGlobally && <LanSyncPanel />}
@@ -229,7 +219,7 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
         className="backup-entry-card"
         icon={<Archive />}
         title="备份与恢复"
-        summary="导出未加密的 ZIP 备份或导入旧版备份"
+        summary="导出或恢复 ZIP 完整备份"
         expanded={backupExpanded}
         onToggle={() => setBackupExpanded((value) => !value)}
       >
@@ -284,21 +274,11 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
           onCancel={() => { setConfirmImportData(null); setPendingImportFile(null) }}
         />
       )}
-      <SettingsCollapsibleCard
-        className="privacy-entry-card"
-        icon={<ShieldCheck />}
-        title="隐私与数据"
-        summary="数据默认留在本机 · 查看使用边界与说明"
-        expanded={privacyExpanded}
-        onToggle={() => setPrivacyExpanded((value) => !value)}
-      >
-        <ul className="privacy-entry-points">
-          <li>项目维护者无法查看你的病程、素材或密钥。</li>
-          <li>只有主动识别或同步时，数据才按你的操作流转。</li>
-          <li>本应用仅整理资料，不提供诊断或治疗建议。</li>
-        </ul>
-        <a className="settings-link-row" href="#/privacy"><span>查看完整隐私说明</span><ChevronRight aria-hidden="true" /></a>
-      </SettingsCollapsibleCard>
+      <a className="card settings-direct-row privacy-entry-card" href="#/privacy">
+        <span className="settings-icon" aria-hidden="true"><ShieldCheck /></span>
+        <span className="settings-direct-copy"><strong>隐私与数据</strong><small>数据默认保存在本机 · 查看说明</small></span>
+        <ChevronRight className="settings-direct-chevron" aria-hidden="true" />
+      </a>
       <SettingsCollapsibleCard
         icon={<Globe2 />}
         title={localeText[form.locale.language].settingsTitle}
@@ -315,15 +295,11 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
           setLocaleMessage(localeText[next.locale.language].saved)
         }}>{localeText[form.locale.language].save}</button></div>
       </SettingsCollapsibleCard>
-      <SettingsCollapsibleCard
-        icon={form.darkMode ? <Moon /> : <Sun />}
-        title="显示"
-        summary={`深色模式：${form.darkMode ? '已开启' : '未开启'}`}
-        expanded={displayExpanded}
-        onToggle={() => setDisplayExpanded((value) => !value)}
-      >
-        <label className="toggle-row"><span>深色模式</span><input type="checkbox" checked={form.darkMode} onChange={async (e) => { const next = { ...form, darkMode: e.target.checked }; setForm(next); await savePreferences(next) }} /></label>
-      </SettingsCollapsibleCard>
+      <label className="card settings-direct-row settings-direct-toggle">
+        <span className="settings-icon" aria-hidden="true">{form.darkMode ? <Moon /> : <Sun />}</span>
+        <span className="settings-direct-copy"><strong>深色模式</strong><small>{form.darkMode ? '已开启' : '未开启'}</small></span>
+        <input type="checkbox" className="switch-input" aria-label="深色模式" checked={form.darkMode} onChange={async (e) => { const next = { ...form, darkMode: e.target.checked }; setForm(next); await savePreferences(next) }} />
+      </label>
     </div>
     {isParsingBackup && (
       <div className="modal-backdrop backup-import-progress" role="presentation">
@@ -332,7 +308,7 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
             <span className="spinner" aria-hidden="true" />
             <div>
               <h2 id="backup-import-progress-title">正在解析备份</h2>
-              <p id="backup-import-progress-description">正在校验备份索引和素材，请勿关闭应用。文件较大时可能需要一些时间。</p>
+              <p id="backup-import-progress-description">正在校验索引与素材，请勿关闭应用。</p>
             </div>
           </div>
         </section>

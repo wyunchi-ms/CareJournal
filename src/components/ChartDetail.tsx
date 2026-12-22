@@ -36,7 +36,6 @@ export function TrendRangePicker({ value, onChange }: { value: TrendRange; onCha
         >{option.label}</button>)}
       </div>
     </div>
-    <small>左右拖动图表平移，拖动下方手柄或双指精细缩放</small>
   </div>
 }
 
@@ -51,10 +50,7 @@ export function ChartSourceList({ sources, code, onOpen, onOpenRecord, origin = 
   const isBodyMetric = Boolean(getBodyChartMetric(code))
   return <section className="chart-detail-records" aria-labelledby={headingId}>
     <div className="chart-detail-section-heading">
-      <div>
-        <h3 id={headingId}>{isBodyMetric ? '相关身体记录' : '相关检查报告'}</h3>
-        <small>{isBodyMetric ? '仅显示当前图表实际使用的身体测量记录' : '仅显示当前图表实际使用的数值报告'}</small>
-      </div>
+      <h3 id={headingId}>{isBodyMetric ? '相关身体记录' : '相关检查报告'}</h3>
       <span>{sources.length} {isBodyMetric ? '条' : '份'}</span>
     </div>
     <div className="chart-report-list">
@@ -91,7 +87,7 @@ export function ChartSourceList({ sources, code, onOpen, onOpenRecord, origin = 
           </span>
         </Link>
       })}
-      {sources.length === 0 && <div className="empty-inline"><ChartNoAxesCombined /><strong>{isBodyMetric ? '没有相关身体记录' : '没有相关数值报告'}</strong><p>当前没有可绘制的数值数据。</p></div>}
+      {sources.length === 0 && <div className="empty-inline"><ChartNoAxesCombined /><strong>{isBodyMetric ? '没有相关身体记录' : '没有相关数值报告'}</strong></div>}
     </div>
   </section>
 }

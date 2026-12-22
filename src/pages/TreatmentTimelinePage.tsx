@@ -10,21 +10,24 @@ import type { AppLanguage, EventType } from '../types'
 const copy = {
   'zh-CN': {
     title: '治疗时间线', chemo: '化疗', radiation: '放疗', other: '其他治疗',
-    empty: '还没有治疗记录', emptyHint: '在「病程」中添加或查看治疗事件。',
-    journal: '查看病程',
+    empty: '还没有治疗记录', emptyHint: '在病程中添加治疗事件后，将按时间自动归档。',
+    journal: '查看病程', editEvent: '编辑病程事件',
     cycle: (n: number, radiation: boolean) => `第 ${n} ${radiation ? '疗程' : '周期'}`,
+    count: (n: number) => `${n} 次`,
   },
   'zh-TW': {
     title: '治療時間線', chemo: '化療', radiation: '放療', other: '其他治療',
-    empty: '還沒有治療紀錄', emptyHint: '在「病程」中新增或查看治療事件。',
-    journal: '查看病程',
+    empty: '還沒有治療紀錄', emptyHint: '在病程中新增治療事件後，將按時間自動歸檔。',
+    journal: '查看病程', editEvent: '編輯病程事件',
     cycle: (n: number, radiation: boolean) => `第 ${n} ${radiation ? '療程' : '週期'}`,
+    count: (n: number) => `${n} 次`,
   },
   en: {
     title: 'Treatment timeline', chemo: 'Chemotherapy', radiation: 'Radiotherapy', other: 'Other treatments',
-    empty: 'No treatment entries yet', emptyHint: 'Add or view treatment entries in your journal.',
-    journal: 'Open journal',
+    empty: 'No treatment entries yet', emptyHint: 'Treatment entries from your journal appear here automatically.',
+    journal: 'Open journal', editEvent: 'Edit entry',
     cycle: (n: number, radiation: boolean) => `${radiation ? 'Course' : 'Cycle'} ${n}`,
+    count: (n: number) => `${n}`,
   },
 }
 
@@ -80,14 +83,28 @@ export function TreatmentTimelinePage() {
           const title = grouped
             ? [cycle, type, treatment && treatment !== type ? treatment : undefined].filter(Boolean).join(' · ')
             : stage.title
+          const singleEvent = stage.events.length === 1 ? stage.events[0] : null
           return <li key={stage.id}>
-            <details className="timeline-stage" data-treatment-type={stage.type}>
+            {singleEvent ? <div className="timeline-stage timeline-stage-direct" data-treatment-type={stage.type}>
+              <Link className="timeline-stage-link" to={`/calendar?${new URLSearchParams({
+                month: singleEvent.startDate.slice(0, 7), date: singleEvent.startDate, eventId: singleEvent.id,
+              })}`} onClick={(click) => { if (!click.metaKey && !click.ctrlKey && !click.shiftKey && !click.altKey && click.button === 0) { click.preventDefault(); setEventId(singleEvent.id) } }}>
+                <span className="timeline-stage-copy">
+                  <span className="timeline-date">{range(stage.startDate, stage.endDate, year)}</span>
+                  <strong>{title}</strong>
+                </span>
+                <ChevronRight aria-hidden="true" />
+              </Link>
+            </div> : <details className="timeline-stage" data-treatment-type={stage.type}>
               <summary>
                 <span className="timeline-stage-copy">
                   <span className="timeline-date">{range(stage.startDate, stage.endDate, year)}</span>
                   <strong>{title}</strong>
                 </span>
-                <ChevronRight className="timeline-chevron" aria-hidden="true" />
+                <span className="timeline-stage-meta">
+                  <span className="timeline-stage-count">{text.count(stage.events.length)}</span>
+                  <ChevronRight className="timeline-chevron" aria-hidden="true" />
+                </span>
               </summary>
               <ul className="timeline-events">
                 {stage.events.map((event) => <li key={event.id}>
@@ -101,13 +118,13 @@ export function TreatmentTimelinePage() {
                   </Link>
                 </li>)}
               </ul>
-            </details>
+            </details>}
           </li>
         })}
       </ol>
     </div>)}
     {selectedEvent && (editing
-      ? <Modal key="timeline-event-edit" title="编辑病程事件" onClose={() => setEditing(false)} wide>
+      ? <Modal key="timeline-event-edit" title={text.editEvent} onClose={() => setEditing(false)} wide>
         <EventForm initialDate={selectedEvent.startDate} event={selectedEvent} hospitalHistory={vocabulary.hospitals} departmentHistory={vocabulary.departments} onSaved={() => setEditing(false)} onDeleted={closeEvent} />
       </Modal>
       : <Modal key="timeline-event-view" title={selectedEvent.title} onClose={closeEvent} wide hideClose headerAction={<DetailEditButton onClick={() => setEditing(true)} />}>

@@ -139,7 +139,7 @@ export function ChemotherapyTemplateList({
       {templates.length > 0 && <div className={`toolbar card compact template-page-toolbar${reorderMode ? ' reorder-mode' : ''}`}>
         {reorderMode
           ? <>
-            <div className="template-reorder-copy"><h2>调整方案顺序</h2><p>拖动左侧把手调整；也可用方向键移动。</p></div>
+            <div className="template-reorder-copy"><h2>调整方案顺序</h2><p>拖动左侧把手调整顺序</p></div>
             <button type="button" className="icon-button primary" aria-label="完成" title="保存方案顺序" onClick={() => void finishReorder()}><Check aria-hidden="true" /></button>
           </>
           : <>
@@ -244,13 +244,13 @@ export function ChemotherapyTemplateList({
         {templates.length === 0 && <div className="empty-state card collection-empty-state template-empty-state">
           <Pill />
           <h3>还没有治疗方案</h3>
-          <p>先选择治疗类型，再设置周期和每日安排。</p>
+          <p>保存常用方案后，可在病程日历中一键排期。</p>
           <button type="button" className="button primary" onClick={onCreate}><Plus />创建第一个治疗方案</button>
         </div>}
         {templates.length > 0 && displayedTemplates.length === 0 && <div className="empty-state card filtered-empty-state">
           <Search />
           <h3>没有符合条件的方案</h3>
-          <p>调整搜索词或移除类型筛选后再试。</p>
+          <p>换个关键词或清除筛选试试。</p>
         </div>}
       </div>
     </section>

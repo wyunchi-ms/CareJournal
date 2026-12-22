@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { RecordsPage } from '../pages/RecordsPage'
+import * as browserCloudProfile from '../services/browserCloudProfile'
 import type { ExamRecord } from '../types'
 
 const { deleteRecordMock, saveRecordMock } = vi.hoisted(() => ({ deleteRecordMock: vi.fn(async () => undefined), saveRecordMock: vi.fn(async (record: ExamRecord) => { void record }) }))
@@ -558,5 +559,32 @@ describe('record type filter', () => {
     fireEvent.click(within(navigation).getByRole('link', { name: '方案' }))
     expect(main.querySelector('.page-transition')).toHaveClass('page-transition-backward')
     expect(selection).toHaveClass('nav-selection-0')
+  })
+
+  it('toggles compact inline advanced filters and syncs active chips in browser mode', () => {
+    const spy = vi.spyOn(browserCloudProfile, 'getBrowserCloudProfile').mockReturnValue({
+      endpoint: 'https://sync.example.test',
+      username: 'demo',
+    })
+    try {
+      render(<MemoryRouter><RecordsPage /></MemoryRouter>)
+      const toggle = screen.getByRole('button', { name: /更多筛选/ })
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      expect(screen.queryByRole('region', { name: '更多筛选条件' })).not.toBeInTheDocument()
+
+      fireEvent.click(toggle)
+      expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      const region = screen.getByRole('region', { name: '更多筛选条件' })
+      expect(within(region).queryByLabelText('科室')).not.toBeInTheDocument()
+
+      fireEvent.change(within(region).getByLabelText('文件'), { target: { value: 'attached' } })
+      expect(screen.getByText('显示 1 条')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '移除文件筛选：有附件' })).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: '移除文件筛选：有附件' }))
+      expect(screen.getByText('显示 4 条')).toBeInTheDocument()
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

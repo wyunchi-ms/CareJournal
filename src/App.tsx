@@ -1,4 +1,4 @@
-import { Activity, AlertTriangle, CalendarDays, ChartNoAxesCombined, ListChecks, ListTree, Pill, Settings, WalletCards } from 'lucide-react'
+import { Activity, AlertTriangle, CalendarDays, ChartNoAxesCombined, ClipboardList, Cloud, FileText, ListTree, Receipt, Settings } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -19,12 +19,12 @@ import { LocaleSetup } from './components/LocaleSetup'
 import { getBrowserCloudProfile } from './services/browserCloudProfile'
 
 const navItems = [
-  { path: '/chemotherapy-templates', label: '方案', icon: Pill },
-  { path: '/records', label: '检查', icon: ListChecks },
+  { path: '/chemotherapy-templates', label: '方案', icon: ClipboardList },
+  { path: '/records', label: '检查', icon: FileText },
   { path: '/timeline', label: '时间线', icon: ListTree },
   { path: '/calendar', label: '病程', icon: CalendarDays },
   { path: '/charts', label: '图表', icon: ChartNoAxesCombined },
-  { path: '/reimbursement', label: '报销', icon: WalletCards },
+  { path: '/reimbursement', label: '报销', icon: Receipt },
   { path: '/settings', label: '设置', icon: Settings },
 ]
 
@@ -46,6 +46,7 @@ function Navigation({ onNavigate }: { onNavigate: (path: string) => void }) {
   const { preferences } = useApp()
   const location = useLocation()
   const activeIndex = Math.max(0, navIndex(location.pathname))
+  const browserProfile = getBrowserCloudProfile()
 
   return (
     <nav className="app-nav" aria-label={preferences.locale.language === 'en' ? 'Main navigation' : preferences.locale.language === 'zh-TW' ? '主導覽' : '主导航'}>
@@ -67,19 +68,23 @@ function Navigation({ onNavigate }: { onNavigate: (path: string) => void }) {
           </NavLink>
         })}
       </div>
-      <p className="local-note">{preferences.locale.language === 'en' ? 'Health data stays on this device by default' : preferences.locale.language === 'zh-TW' ? '病程資料預設保存在本裝置' : '病程数据默认保存在本设备'}</p>
+      {browserProfile && <NavLink to="/settings" onClick={() => onNavigate('/settings')} className="nav-workspace-chip" title={`${browserProfile.username} · ${browserProfile.endpoint}`}>
+        <Cloud aria-hidden="true" />
+        <span><strong>{browserProfile.username}</strong><small>云端档案</small></span>
+      </NavLink>}
     </nav>
   )
 }
 
 function OcrBackgroundStatus() {
   const { ocrQueueStats } = useApp()
+  const location = useLocation()
   const active = ocrQueueStats.queued + ocrQueueStats.processing
-  if (active === 0 && ocrQueueStats.failed === 0) return null
+  if (location.pathname === '/import' || (active === 0 && ocrQueueStats.failed === 0)) return null
   return (
     <NavLink to="/import" className={`background-ocr-status${ocrQueueStats.failed > 0 && active === 0 ? ' failed' : ''}`}>
       {active > 0 ? <span className="spinner" /> : <AlertTriangle />}
-      <span><strong>{active > 0 ? `OCR 后台处理中 · ${active} 项待完成` : `${ocrQueueStats.failed} 项 OCR 失败`}</strong><small>{active > 0 ? `总体进度 ${ocrQueueStats.progress}% · 点击查看详情` : '点击查看并重试'}</small></span>
+      <span><strong>{active > 0 ? `正在识别 · 剩余 ${active} 份` : `${ocrQueueStats.failed} 份识别失败`}</strong><small>{active > 0 ? `${ocrQueueStats.progress}% · 查看队列` : '查看并重试'}</small></span>
       {active > 0 && <progress max="100" value={ocrQueueStats.progress} />}
     </NavLink>
   )
@@ -112,6 +117,7 @@ export default function App({ lanSyncPanel }: { lanSyncPanel?: ReactNode }) {
   }, [preferences.locale.language])
 
   useEffect(() => {
+    if (getBrowserCloudProfile() || import.meta.env.VITE_CAREJOURNAL_BROWSER === '1') return
     const preventContextMenu = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target : null
       if (target?.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return

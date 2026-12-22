@@ -206,10 +206,10 @@ export function ChemotherapyTemplateForm({ template, onClose }: ChemotherapyTemp
     <label className="full-width">方案名称<input value={form.name} onChange={(event) => set('name', event.target.value)} placeholder={`例如：${planType.label}方案`} /></label>
     <label>周期天数<input type="number" min="1" value={form.cycleLengthDays} onChange={(event) => set('cycleLengthDays', event.target.value)} /></label>
     <label>默认{form.templateType === 'radiotherapy' ? '疗程' : '周期'}数<input type="number" min="1" value={form.defaultCycleCount} onChange={(event) => set('defaultCycleCount', event.target.value)} /></label>
-    <label>本周期{planType.usesMedication ? '给药' : '治疗'}天数<input type="number" min="1" max="60" aria-label={`本周期${planType.usesMedication ? '给药' : '治疗'}天数`} value={form.dayCount} onChange={(event) => setDayCount(event.target.value)} /><small className="field-hint">连续 3 天会创建 D1、D2、D3，也可以在下方修改周期日。</small></label>
+    <label>本周期{planType.usesMedication ? '给药' : '治疗'}天数<input type="number" min="1" max="60" aria-label={`本周期${planType.usesMedication ? '给药' : '治疗'}天数`} value={form.dayCount} onChange={(event) => setDayCount(event.target.value)} /></label>
     <label className="full-width">病历方案名称（可选）<input value={form.regimen} onChange={(event) => set('regimen', event.target.value)} placeholder="病历中的正式方案名称" /></label>
     <div className="template-day-plan-section full-width">
-      <div className="template-day-plan-heading"><div><strong>{planType.usesMedication ? '每日用药' : '每日安排'}</strong><small>{planType.usesMedication ? '每行一种药；相同日期可复制前一天后再调整。' : '逐日记录治疗内容；相同安排可复制前一天。'}</small></div><span>{dayPlans.length} 天</span></div>
+      <div className="template-day-plan-heading"><strong>{planType.usesMedication ? '每日用药' : '每日安排'}</strong><span>{dayPlans.length} 天</span></div>
       <div className="template-day-plan-list">
         {dayPlans.map((plan, dayIndex) => {
           const medicationItems = getChemotherapyDayMedications(plan)

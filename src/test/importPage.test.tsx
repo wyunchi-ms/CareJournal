@@ -105,7 +105,11 @@ describe('import page', () => {
     expect(screen.queryByText('后台识别说明')).not.toBeInTheDocument()
     expect(screen.queryByText('逐文件请求')).not.toBeInTheDocument()
     expect(screen.getByText('还没有识别任务')).toBeInTheDocument()
-    expect(screen.getByText(/文件会按顺序加入后台识别队列/)).toBeInTheDocument()
+    expect(screen.getByText('选择图片或 PDF 后将在后台自动识别。')).toBeInTheDocument()
+    expect(screen.getByText('拍照')).toBeInTheDocument()
+    expect(screen.getByText('图片 / PDF')).toBeInTheDocument()
+    expect(screen.getByText('文件夹')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '保存 MRI 检查记录' })).not.toBeInTheDocument()
   })
 
   it('keeps icon-only source actions named and connected to the correct file inputs', () => {
@@ -233,7 +237,7 @@ describe('import page', () => {
     const report = new File(['%PDF-1.4 test'], 'report.pdf', { type: 'application/pdf' })
 
     fireEvent.change(input, { target: { files: [dicom, report] } })
-    await screen.findByText('series-1.dcm')
+    await screen.findByText('series-1.dcm', undefined, { timeout: 5000 })
     fireEvent.click(screen.getByRole('button', { name: '保存 MRI 检查记录' }))
 
     await waitFor(() => expect(appState.saveRecord).toHaveBeenCalledOnce())

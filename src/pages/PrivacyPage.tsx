@@ -44,24 +44,23 @@ export function PrivacyPage() {
 
         <section className="privacy-section card">
           <div className="privacy-section-heading"><LockKeyhole aria-hidden="true" /><h2>设备权限</h2></div>
-          <p>相机仅在你选择拍照时使用；文件访问仅用于你选择的导入和预览操作；本地网络仅用于你主动开启的局域网同步。应用不会在无关场景中使用这些权限。</p>
+          <p>相机仅用于拍照导入，文件权限用于选择与预览报告，本地网络仅用于主动开启的局域网同步。</p>
         </section>
 
         <section className="privacy-section card">
           <div className="privacy-section-heading"><Trash2 aria-hidden="true" /><h2>删除与保留</h2></div>
-          <p>你可以在应用中删除记录和素材。需要彻底清除时，可通过系统设置清除应用数据或卸载应用；Web 版可清除该站点的浏览器数据。</p>
+          <p>可随时在应用内删除记录与素材；如需彻底清除，请在系统设置中清除应用数据、卸载应用或清理浏览器站点数据。</p>
         </section>
 
         <section className="privacy-section card">
           <div className="privacy-section-heading"><HeartHandshake aria-hidden="true" /><h2>医疗免责声明</h2></div>
-          <p>本应用仅用于个人资料记录、整理和可视化，不提供诊断、治疗建议、风险预测或紧急医疗服务。识别结果可能不完整或不准确，重要信息请以医疗机构原始材料和专业医务人员意见为准。</p>
+          <p>本应用仅用于个人资料记录与可视化，不提供诊断或治疗建议。识别结果可能存在误差，重要信息请以医疗机构原件与医务人员意见为准。</p>
         </section>
       </div>
 
       <section className="privacy-contact card">
         <h2>开源项目与联系</h2>
-        <p>如对隐私说明或实现有疑问，请通过 CareJournal 代码仓库的 Issue 联系项目维护者。Issue 是公开区域，请勿上传病历、检查图片、密钥或其他个人信息。</p>
-        <p>本说明随功能变化更新；涉及数据流的重要变化会在版本说明和本页面中同步标明。</p>
+        <p>如有疑问请通过 CareJournal 代码仓库的公开 Issue 联系维护者，切勿在 Issue 中上传病历、检查图片或 API Key。</p>
       </section>
     </article>
   )

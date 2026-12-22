@@ -120,8 +120,7 @@ export function IndicatorOrganizer() {
     }}><WandSparkles /></button>
     {open && <Modal title="整理指标" onClose={close} wide>
       <div className="indicator-organizer">
-        <p>共 {inventory.length} 种指标名称、{inventory.reduce((count, group) => count + group.count, 0)} 次记录。模型只接收名称、编码、单位和次数，不发送图片、检验值或个人信息。</p>
-        <p>同名且兼容的指标由本地规则识别。AI 会逐项对照最新列表检查别名及单位，需要多次模型请求，可随时停止。所有合并、单位补全或换算均需确认后保存。</p>
+        <p>共 {inventory.length} 种指标名称、{inventory.reduce((count, group) => count + group.count, 0)} 次记录。仅向模型发送名称与单位，确认前不改动报告。</p>
         <div className="indicator-organizer-actions">
           <button type="button" className="button primary" disabled={Boolean(busy) || !inventory.length} onClick={() => void analyze()}>{busy === 'analyzing' ? <span className="spinner" /> : <WandSparkles />}{busy === 'analyzing' ? '正在分析…' : 'AI 分析重复指标'}</button>
           {busy === 'analyzing' && <button type="button" className="button secondary" disabled={stopRequested} onClick={() => {
@@ -130,10 +129,10 @@ export function IndicatorOrganizer() {
           {cleanCount > 0 && <span>可清理 {cleanCount} 项名称中的装饰符号</span>}
         </div>
         {error && <p className="form-error" role="alert">{error}</p>}
-        {busy === 'analyzing' && analysis && <p role="status" aria-live="polite">逐项分析：已检查或归并 {analysis.completed}/{analysis.total} 项；建议尚未保存。</p>}
-        {interrupted && <p>分析未完成，已保留此前的建议；可先核对或重新分析。</p>}
+        {busy === 'analyzing' && analysis && <p role="status" aria-live="polite">正在分析：{analysis.completed}/{analysis.total} 项</p>}
+        {interrupted && <p>分析未完成，已保留现有建议。</p>}
         {message && <p role="status">{message}</p>}
-        {analysis && <p>建议默认全选，请展开核对医学含义和单位后再确认。缺失单位由 AI 推断，尤其需要核对原报告及数值倍率。可靠换算会同步更新结果和参考范围，保留原始测量，不删除检验结果。</p>}
+        {analysis && <p>建议默认全选，请展开核对名称与单位后再确认；换算会保留原始测量。</p>}
         {analysis && <details key={busy === 'analyzing' ? 'analyzing' : 'review'} className="indicator-merge-review" aria-label="合并建议">
           <summary>{analysis.merges.length ? `合并建议（${analysis.merges.length}）` : busy === 'analyzing' || interrupted || analysis.stopped ? '尚无可应用的建议' : '未发现可安全合并的重复指标'}</summary>
           <div className="indicator-merge-options">{sortedMerges.map((merge) => {
@@ -156,7 +155,6 @@ export function IndicatorOrganizer() {
         {stale && <p className="form-error" role="alert">指标列表已变化，请重新分析。</p>}
         {(analysis || cleanCount > 0) && <div className="indicator-organizer-actions">
           <button type="button" className="button primary" disabled={Boolean(busy) || Boolean(stale) || (!selectedMerges.length && !cleanCount)} onClick={() => void apply()}>{busy === 'saving' ? '正在保存…' : `确认整理${selectedMerges.length ? `（${selectedMerges.length} 项${selectedMerges.some((merge) => merge.unit !== undefined) ? '调整' : '合并'}）` : '名称'}`}</button>
-          <small>报告、关联图表及置顶配置会一并保存。</small>
         </div>}
         <section aria-label="指标名称与次数" className="indicator-inventory">
           <h3><ListFilter />指标名称与次数</h3>

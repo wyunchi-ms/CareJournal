@@ -260,7 +260,13 @@ export function EventForm({ initialDate, event, hospitalHistory, departmentHisto
     <>
       <form className="form-grid event-form" onSubmit={submit}>
       <ChoicePicker label="事件类型" options={eventTypeOptions} value={form.type} onChange={(value) => changeEventType(value as EventType)} />
-      {!event && isTreatmentEvent && compatibleTemplates.length > 0 && <ChoicePicker label="创建方式" options={[{ value: 'template', label: '按方案创建', description: '根据方案生成每个治疗日，并带入剂量' }, { value: 'single', label: '单次记录', description: '从方案带入初始内容后单独调整' }]} value={creationMode} onChange={(value) => setCreationMode(value as 'single' | 'template')} />}
+      {!event && isTreatmentEvent && compatibleTemplates.length > 0 && <div className="inline-choice-field">
+        <span className="choice-picker-label">创建方式</span>
+        <div className="segmented inline-segmented" role="radiogroup" aria-label="创建方式">
+          <button type="button" role="radio" aria-checked={creationMode === 'template'} className={creationMode === 'template' ? 'active' : ''} onClick={() => setCreationMode('template')}>按方案创建</button>
+          <button type="button" role="radio" aria-checked={creationMode === 'single'} className={creationMode === 'single' ? 'active' : ''} onClick={() => setCreationMode('single')}>单次记录</button>
+        </div>
+      </div>}
       {isTemplateCreation ? <>
         <ChoicePicker label="治疗方案" options={compatibleTemplates.map((template) => ({ value: template.id, label: template.name, description: `${TREATMENT_PLAN_TYPES[template.templateType ?? 'chemotherapy'].label} · ${template.cycleLengthDays} 天 · ${getChemotherapyTemplateDayPlans(template).map((plan) => `D${plan.day}`).join('、')}` }))} value={selectedTemplateId} onChange={(value) => selectTemplate(value as string)} />
         <label>首周期 Day 1<input type="date" value={templateSchedule.firstDayOne} onChange={(e) => setTemplateSchedule((current) => ({ ...current, firstDayOne: e.target.value }))} /></label>
@@ -326,7 +332,6 @@ export function EventForm({ initialDate, event, hospitalHistory, departmentHisto
         </>}
         {isBodyMeasurement && <fieldset className="body-measurement-fields full-width">
           <legend>身体指标</legend>
-          <p>填写当次实际测量值，至少填写一项。</p>
           <div className="body-measurement-grid">
             <label>身高（cm）<input type="number" inputMode="decimal" min="30" max="250" step="0.1" value={form.heightCm} onChange={(e) => set('heightCm', e.target.value)} /></label>
             <label>体重（kg）<input type="number" inputMode="decimal" min="1" max="500" step="0.01" value={form.weightKg} onChange={(e) => set('weightKg', e.target.value)} /></label>
@@ -410,11 +415,14 @@ export function CalendarPage() {
   }
 
   function goToToday() {
+    const today = todayString()
     const currentMonth = startOfMonth(new Date())
-    if (currentMonth.getTime() === month.getTime()) return
-    setMonthTransition(currentMonth > month ? 'next' : 'previous')
-    setMonth(currentMonth)
-    persistCalendarView(currentMonth, selectedDate)
+    if (currentMonth.getTime() !== month.getTime()) {
+      setMonthTransition(currentMonth > month ? 'next' : 'previous')
+      setMonth(currentMonth)
+    }
+    setSelectedDate(today)
+    persistCalendarView(currentMonth, today)
   }
 
   function selectDate(day: string) {
@@ -532,7 +540,10 @@ export function CalendarPage() {
           </div>
         </section>
         <section className="agenda card" aria-label="选中日期的事件">
-          <div className="section-heading"><div><p className="eyebrow">{format(parseISO(selectedDate), 'EEEE', { locale: zhCN })}</p><h2>{format(parseISO(selectedDate), 'M月d日')}</h2></div></div>
+          <div className="section-heading agenda-heading">
+            <h2>{format(parseISO(selectedDate), 'M月d日')} <small>{format(parseISO(selectedDate), 'EEEE', { locale: zhCN })}</small></h2>
+            {selectedEvents.length > 0 && <span className="agenda-count">{selectedEvents.length} 项</span>}
+          </div>
           {agendaEditMode && <div className="list-edit-toolbar agenda-edit-toolbar" aria-label="批量管理病程事件">
             <label className="selection-control"><input type="checkbox" checked={selectedEvents.length > 0 && selectedEvents.every((event) => selectedAgendaIds.includes(event.id))} onChange={(event) => setSelectedAgendaIds(event.target.checked ? selectedEvents.map((item) => item.id) : [])} /><span>全选</span></label>
             <span>已选 {selectedAgendaIds.length} 项</span>
@@ -540,7 +551,11 @@ export function CalendarPage() {
             <button type="button" className="text-button" onClick={() => { setAgendaEditMode(false); setSelectedAgendaIds([]) }}>完成</button>
           </div>}
           <div className="agenda-list">
-            {selectedEvents.length === 0 && <div className="empty-inline"><CalendarDaysIcon />这一天还没有记录</div>}
+            {selectedEvents.length === 0 && <div className="empty-inline">
+              <CalendarDaysIcon />
+              <span>这一天还没有记录</span>
+              <button type="button" className="button secondary" onClick={() => setEventDialog({ mode: 'new' })}><Plus aria-hidden="true" />记录当日事件</button>
+            </div>}
             {selectedEvents.map((event) => <SwipeableListItem
               itemId={event.id}
               label={event.title}

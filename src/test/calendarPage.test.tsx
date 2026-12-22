@@ -248,11 +248,29 @@ describe('calendar event filter', () => {
     expect(getMonthLabel()).toHaveTextContent(initialMonth!)
   })
 
+  it('resets the selected date back to today even when already viewing the current month', () => {
+    const today = new Date()
+    const todayLabel = format(today, 'M月d日')
+    const otherDate = new Date(today.getFullYear(), today.getMonth(), today.getDate() === 1 ? 2 : 1)
+    const otherLabel = format(otherDate, 'M月d日')
+    const { container } = render(<MemoryRouter><CalendarPage /></MemoryRouter>)
+
+    const otherButton = Array.from(container.querySelectorAll<HTMLButtonElement>('.day-cell:not(.muted)')).find((cell) =>
+      cell.querySelector('.day-number')?.textContent === String(otherDate.getDate()),
+    )
+    expect(otherButton).toBeTruthy()
+    fireEvent.click(otherButton!)
+    expect(screen.getByRole('heading', { level: 2, name: new RegExp(otherLabel) })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '今天' }))
+    expect(screen.getByRole('heading', { level: 2, name: new RegExp(todayLabel) })).toBeInTheDocument()
+  })
+
   it('defaults chemotherapy creation to one cycle without the event-count preview card', async () => {
     render(<MemoryRouter><CalendarPage /></MemoryRouter>)
     fireEvent.click(screen.getByRole('button', { name: '新建事件' }))
 
-    expect(screen.getByRole('button', { name: /创建方式：按方案创建/ })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: '按方案创建' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByRole('spinbutton', { name: '创建周期数' })).toHaveValue(1)
     expect(screen.queryByText(/将创建 \d+ 个给药事件/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /治疗方案：21 天测试方案/ }))
@@ -273,8 +291,7 @@ describe('calendar event filter', () => {
   it('selects a matching treatment plan template while keeping free text input', async () => {
     render(<MemoryRouter><CalendarPage /></MemoryRouter>)
     fireEvent.click(screen.getByRole('button', { name: '新建事件' }))
-    fireEvent.click(screen.getByRole('button', { name: /创建方式：按方案创建/ }))
-    fireEvent.click(screen.getByRole('radio', { name: /单次记录/ }))
+    fireEvent.click(screen.getByRole('radio', { name: '单次记录' }))
 
     const regimenInput = screen.getByRole('combobox', { name: '治疗方案' })
     fireEvent.focus(regimenInput)

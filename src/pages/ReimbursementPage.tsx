@@ -236,7 +236,7 @@ export function ReimbursementPage() {
       <button type="button" className="text-button" onClick={() => { setSelectionMode(false); setSelectedForExport([]) }}>完成</button>
     </section>}
 
-    {message && <p className="reimbursement-message" role="status">{message}</p>}
+    {message && <div className="reimbursement-message dismissible" role="status"><span>{message}</span><button type="button" className="status-dismiss" aria-label="关闭提示" onClick={() => setMessage('')}><X aria-hidden="true" /></button></div>}
 
     <section className="reimbursement-plan-list">
       {filteredPlans.map((plan) => {
@@ -307,9 +307,9 @@ export function ReimbursementPage() {
       {sortedPlans.length > 0 && filteredPlans.length === 0 && <div className="empty-state card filtered-empty-state">
         <Search />
         <h3>没有符合条件的报销计划</h3>
-        <p>换一个病程名称、医院或报销类型再试。</p>
+        <p>换个关键词或筛选条件试试。</p>
       </div>}
-      {sortedPlans.length === 0 && <div className="empty-state card"><FolderArchive /><h2>还没有报销计划</h2><p>从住院、门诊、检查、放化疗等病程事件创建，应用会先搜索已有报告图片。</p>{eligibleEvents.length > 0
+      {sortedPlans.length === 0 && <div className="empty-state card"><FolderArchive /><h2>还没有报销计划</h2><p>关联病程事件后，自动整理所需材料并匹配已有报告。</p>{eligibleEvents.length > 0
         ? <button type="button" className="button primary" onClick={() => { setSelectedEventId(eligibleEvents[0]?.id ?? ''); setCreating(true) }}><Plus />创建第一个计划</button>
         : <a className="button primary" href="#/calendar"><Plus />添加病程事件</a>}</div>}
     </section>
@@ -322,7 +322,7 @@ export function ReimbursementPage() {
             return { value: event.id, label: event.title || EVENT_TYPES[event.type].label, description: `${event.startDate} · ${EVENT_TYPES[event.type].label}${event.hospital ? ` · ${event.hospital}` : ''}${relatedCount > 0 ? ` · 合并期间 ${relatedCount} 项` : ''}` }
           })} value={selectedEventId} onChange={(value) => setSelectedEventId(value as string)} />
           <ChoicePicker label="报销类型" options={reimbursementCoverageOptions} value={coverage} onChange={(value) => setCoverage(value as ReimbursementCoverage)} />
-          {!REIMBURSEMENT_COVERAGES[coverage].claimable && <p className="callout warning">该类型会保留材料归档，但不会计入待报销状态。</p>}
+          {!REIMBURSEMENT_COVERAGES[coverage].claimable && <p className="callout warning">仅归档材料，不计入待报销。</p>}
           <div className="form-actions"><span className="spacer" /><button type="button" className="button primary" onClick={() => void createPlan()}><FilePlus2 />生成材料清单</button></div>
         </> : <div className="empty-state"><File /><h3>暂无可创建的病程事件</h3><p>请先在病程页添加门诊、住院、检查或治疗事件。</p><a className="button primary" href="#/calendar"><Plus />添加病程事件</a></div>}
       </div>
@@ -332,8 +332,11 @@ export function ReimbursementPage() {
       <div className="reimbursement-detail">
         <div className="reimbursement-detail-meta"><strong>{selectedPlan.eventDate}</strong><span>{selectedPlan.hospital || '医院未记录'}</span></div>
         <ChoicePicker label="报销类型" options={reimbursementCoverageOptions} value={selectedPlan.coverage} onChange={(value) => void updateCoverage(value as ReimbursementCoverage)} />
-        {!REIMBURSEMENT_COVERAGES[selectedPlan.coverage].claimable && <div className="callout warning">已标记为“{REIMBURSEMENT_COVERAGES[selectedPlan.coverage].label}”：材料仍可整理和导出，但不作为可报销项目。</div>}
-        <button type="button" className="button secondary reimbursement-rematch" onClick={() => void refreshExistingMaterials()}><RefreshCw />重新匹配检查素材</button>
+        {!REIMBURSEMENT_COVERAGES[selectedPlan.coverage].claimable && <div className="callout warning">仅归档材料，不作为可报销项目。</div>}
+        <div className="reimbursement-materials-heading">
+          <h3>材料清单</h3>
+          <button type="button" className="text-button reimbursement-rematch" onClick={() => void refreshExistingMaterials()}><RefreshCw />重新匹配检查素材</button>
+        </div>
 
         <div className="reimbursement-materials">
           {selectedPlan.materials.map((item) => <section className={`reimbursement-material${item.completed ? ' completed' : ''}`} key={item.id}>
@@ -400,7 +403,7 @@ export function ReimbursementPage() {
     {deletingPlanId && <ConfirmSheet
       title="删除报销计划"
       message="确定删除这个报销计划吗？"
-      description="计划中的材料清单会被删除；仍被检查记录使用的原始图片会保留。"
+      description="仅删除清单，不影响已保存的检查报告。"
       busy={false}
       error={deleteError}
       onCancel={() => { setDeletingPlanId(null); setDeleteError('') }}

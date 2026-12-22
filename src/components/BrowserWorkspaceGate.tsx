@@ -67,8 +67,8 @@ export function BrowserWorkspaceGate({ children }: { children: ReactNode }) {
     <div className="browser-entry-intro">
       <div className="brand"><span className="brand-mark"><Activity aria-hidden="true" /></span><span><strong>病程记</strong><small>CareJournal</small></span></div>
       <h1>打开你的病程档案</h1>
-      <p>连接自己的服务器，在浏览器里查看、编辑和同步检查、治疗记录与图表。</p>
-      <p className="browser-entry-privacy"><Database aria-hidden="true" /> 浏览器为每个服务器和账号分别保留离线副本。不要在公用电脑上同步医疗记录或记住登录。</p>
+      <p>连接个人服务器，在浏览器中查看和同步病程记录。</p>
+      <p className="browser-entry-privacy"><Database aria-hidden="true" /><span>数据按账号隔离缓存，请勿在公用电脑记住登录。</span></p>
     </div>
     <section className="card browser-entry-card" aria-labelledby="browser-connect-title">
       <div className="section-heading"><h2 id="browser-connect-title"><Cloud aria-hidden="true" />连接个人服务器</h2></div>
@@ -77,7 +77,7 @@ export function BrowserWorkspaceGate({ children }: { children: ReactNode }) {
         <label>用户名<input required autoCapitalize="none" autoCorrect="off" autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} disabled={busy} /></label>
         <label>密码<input type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} disabled={busy} /></label>
         <label className="browser-remember-login"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} disabled={busy} />在此浏览器记住登录</label>
-        <button className="button primary" disabled={busy} type="submit"><LogIn aria-hidden="true" />{busy ? '正在打开档案…' : '验证并打开'}</button>
+        <button className="button primary browser-submit-button" disabled={busy} type="submit"><LogIn aria-hidden="true" />{busy ? '正在打开档案…' : '验证并打开'}</button>
       </form>
       {error && <p className="connection-status failed" role="alert">{error}</p>}
       {profiles.length > 0 && <section className="browser-cached-profiles" aria-labelledby="browser-local-title">

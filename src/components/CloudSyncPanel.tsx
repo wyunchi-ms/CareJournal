@@ -149,18 +149,22 @@ export function CloudSyncPanel({ onEnabledChange }: { onEnabledChange: (enabled:
     onToggle={() => setExpanded((value) => !value)}
   >
     {browserProfile ? <>
-      <div className="callout">
+      <div className="callout browser-profile-callout">
         <Cloud aria-hidden="true" />
-        <span><strong>{browserProfile.username}</strong><small className="browser-server-address">{browserProfile.endpoint}</small><small>本档案单独缓存在浏览器里。同步会上传本档案中的本地变更，并下载云端变更。</small></span>
+        <div className="browser-profile-meta">
+          <strong>{browserProfile.username}</strong>
+          <small className="browser-server-address">{browserProfile.endpoint}</small>
+          <small>数据缓存在当前浏览器，点击下方按钮与服务器双向同步。</small>
+        </div>
       </div>
       {browserNeedsPassword && <div className="settings-form-grid">
         <label>服务器密码<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} disabled={busy} /></label>
         <label className="browser-remember-login"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} disabled={busy} />在此浏览器记住登录</label>
       </div>}
-    </> : !supported ? <p className="muted-text">个人云同步目前支持 Android、鸿蒙与网页版；原有局域网同步可继续使用。</p> : <>
+    </> : !supported ? <p className="muted-text">云同步支持 Android、鸿蒙与网页版，当前平台可使用局域网同步。</p> : <>
       <div className="callout">
         <ShieldCheck aria-hidden="true" />
-        <span><strong>连接你自己部署的服务器</strong><small>记录索引存于 Table，记录正文和影像存于私有 Blob。密码使用设备安全密钥加密；上传和下载由你主动控制。局域网同步仍可单独使用。</small></span>
+        <span><strong>自建个人服务器</strong><small>密码经设备密钥加密保存，数据上传与下载均由你主动触发。</small></span>
       </div>
       <div className="settings-form-grid">
         <label>服务器 HTTPS 地址<input type="url" autoCapitalize="none" autoCorrect="off" placeholder="https://your-server.example.com" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} disabled={busy || loading} /></label>

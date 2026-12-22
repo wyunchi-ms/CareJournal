@@ -113,15 +113,19 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('checkbox', { name: 'PaddleOCR 本地脱敏' })).toBeInTheDocument()
   })
 
-  it('collapses all major settings cards by default and keeps a useful summary visible', () => {
+  it('collapses complex settings cards by default while keeping privacy and dark mode one tap away', async () => {
     render(<SettingsPage />)
 
-    const cardNames = [/智能识别服务/, /局域网同步/, /隐私与数据/, /显示/]
+    const cardNames = [/智能识别服务/, /局域网同步/, /备份与恢复/, /地区与语言/]
     cardNames.forEach((name) => expect(screen.getByRole('button', { name })).toHaveAttribute('aria-expanded', 'false'))
     expect(screen.getByRole('button', { name: /Azure OpenAI · 尚未配置/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /未开启 · 同一 Wi-Fi 双向同步/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /深色模式：未开启/ })).toBeInTheDocument()
-    expect(screen.queryByRole('checkbox', { name: '深色模式' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /隐私与数据/ })).toHaveAttribute('href', '#/privacy')
+
+    const darkToggle = screen.getByRole('checkbox', { name: '深色模式' })
+    expect(darkToggle).not.toBeChecked()
+    fireEvent.click(darkToggle)
+    await waitFor(() => expect(savePreferences).toHaveBeenCalledWith(expect.objectContaining({ darkMode: true })))
   })
 
   it('updates the saved region and language independently', async () => {
@@ -279,7 +283,7 @@ describe('SettingsPage', () => {
 
     const dialog = await screen.findByRole('dialog', { name: '正在解析备份' })
     expect(dialog).toHaveAttribute('aria-modal', 'true')
-    expect(screen.getByText(/正在校验备份索引和素材/)).toBeInTheDocument()
+    expect(screen.getByText(/正在校验索引与素材/)).toBeInTheDocument()
     expect(document.querySelector('.settings-layout')).toHaveAttribute('aria-busy', 'true')
 
     finishParsing?.({

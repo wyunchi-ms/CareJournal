@@ -78,6 +78,14 @@ describe('treatment timeline', () => {
     expect(eventLink.closest('details')).toHaveAttribute('open')
   })
 
+  it('opens single-event stages directly in one tap without requiring accordion expansion', () => {
+    render(<MemoryRouter><TreatmentTimelinePage /></MemoryRouter>)
+    const singleLink = screen.getByRole('link', { name: /手动化疗/ })
+    expect(singleLink.closest('details')).toBeNull()
+    fireEvent.click(singleLink)
+    expect(screen.getByRole('dialog', { name: '手动化疗' })).toBeInTheDocument()
+  })
+
   it('groups entries under ascending years and keeps both years visible on a cross-year range', () => {
     render(<MemoryRouter><TreatmentTimelinePage /></MemoryRouter>)
     expect(screen.getAllByRole('heading', { level: 2 }).map((node) => node.textContent)).toEqual(['2025 年', '2026 年'])

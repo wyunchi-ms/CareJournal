@@ -591,14 +591,14 @@ export function LanSyncPanel() {
         {starting ? <LoaderCircle className="spin" /> : <Wifi />}{starting ? '正在开启…' : '开启局域网同步'}
       </button> : <>
         <div className="lan-toolbar">
-          <span><span className="lan-live-dot" />已开启，选择设备即可同步</span>
+          <span><span className="lan-live-dot" />已开启，点击设备开始同步</span>
           <div>
             <button type="button" className="icon-button" aria-label="刷新设备" onClick={() => void lanSyncTransport.refresh()}><RefreshCw /></button>
             <button type="button" className="icon-button" aria-label="关闭局域网同步" title="关闭局域网同步" onClick={() => void stop()}><Power /></button>
           </div>
         </div>
         <div className="lan-peer-list" aria-label="同一局域网设备">
-          {peers.length === 0 ? <div className="lan-empty"><Wifi /><strong>还没发现其他设备</strong><span>请在另一台设备的设置页也开启局域网同步。</span></div> : peers.map((peer) =>
+          {peers.length === 0 ? <div className="lan-empty"><Wifi /><strong>还没发现其他设备</strong><span>在另一台设备的设置页开启即可发现。</span></div> : peers.map((peer) =>
             <button type="button" className="lan-peer" key={peer.fingerprint} disabled={previewLoading || pendingPreview !== null} onClick={() => void prepareSyncPreview(peer)}>
               <span className="lan-peer-icon">{peer.deviceType === 'web' ? <Laptop /> : <Smartphone />}</span>
               <span><strong>{peer.alias}</strong><small>{peer.deviceType === 'web' ? '网页' : 'Android'} · {peer.host}</small></span>
@@ -628,7 +628,7 @@ export function LanSyncPanel() {
       <section className="lan-sync-sheet lan-preview-sheet" role="dialog" aria-modal="true" aria-labelledby="lan-preview-title">
         <button type="button" className="icon-button lan-sync-close" aria-label="关闭" onClick={() => setPendingPreview(null)}><X /></button>
         <h2 id="lan-preview-title">确认同步内容</h2>
-        <p>以下是同步后双方预计产生的变化。默认全部同步；取消勾选某一项即可跳过该类别。确认前两台设备的数据都不会被修改。</p>
+        <p>取消勾选可跳过对应类别，确认前不会修改任何数据。</p>
         <div className="lan-preview-grid">
           <PreviewSummary
             title="本机将发生"

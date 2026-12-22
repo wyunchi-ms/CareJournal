@@ -348,7 +348,7 @@ export function ChartsPage() {
     {savedChartsOpen && <Modal title={savedChartsReordering ? '已保存图表（排序）' : `已保存图表（${pins.length}）`} onClose={closeSavedCharts}>
       <div className={`saved-chart-tools${savedChartsReordering ? ' editing' : ''}`}>
         {savedChartsReordering
-          ? <p><GripVertical /><span><strong>拖动调整图表顺序</strong><small>键盘可在把手上使用上下方向键</small></span></p>
+          ? <p><GripVertical /><strong>拖动调整图表顺序</strong></p>
           : <label className="search-box saved-chart-search">
               <Search aria-hidden="true" />
               <span className="sr-only">搜索已保存图表</span>
@@ -404,7 +404,7 @@ export function ChartsPage() {
       <div className="chart-detail">
         {detailPin.mode === 'cycle' && <section className="chart-detail-lines" aria-labelledby="chart-detail-lines-title">
           <div className="chart-detail-section-heading">
-            <div><h3 id="chart-detail-lines-title">默认显示周期</h3><small>选择会自动保存，至少保留一条线</small></div>
+            <h3 id="chart-detail-lines-title">默认显示周期</h3>
             <span>{detailCycleIds.length}/{chemotherapyCycles.length}</span>
           </div>
           <div className="chart-line-options">
@@ -446,6 +446,7 @@ export function ChartsPage() {
     />}
     {savedChartItems.length > 0 && <section className="saved-chart-dashboard" aria-label="收藏图表">
       <div className="saved-chart-dashboard-header">
+        <span className="saved-chart-dashboard-count">{addingChart ? '添加图表' : `已收藏 ${pins.length} 张`}</span>
         <div className="saved-chart-dashboard-actions">
           {indicators.length > 0 && <button
             type="button"
@@ -478,7 +479,7 @@ export function ChartsPage() {
         </SortableDragOverlay>
       })()}
       {addingChart && indicators.length > 0 && <section className="chart-controls card" aria-label="添加图表设置">
-        <div className="chart-explorer-heading"><strong>添加图表</strong><small>选择模式、指标和默认范围</small></div>
+        <div className="chart-explorer-heading"><strong>添加图表</strong></div>
         <div className="chart-controls-toolbar">
           <div className="segmented" role="tablist" aria-label="图表模式">
             <button type="button" role="tab" aria-selected={mode === 'trend'} className={mode === 'trend' ? 'active' : ''} onClick={() => setMode('trend')}>实际日期趋势</button>
@@ -526,7 +527,7 @@ export function ChartsPage() {
       </div>}
     </section>}
     {savedChartItems.length === 0 && showChartBuilder && indicators.length > 0 && <section className="chart-controls card" aria-label="添加图表设置">
-      <div className="chart-explorer-heading"><strong>添加图表</strong><small>选择模式、指标和默认范围</small></div>
+      <div className="chart-explorer-heading"><strong>添加图表</strong></div>
       <div className="chart-controls-toolbar">
         <div className="segmented" role="tablist" aria-label="图表模式">
           <button type="button" role="tab" aria-selected={mode === 'trend'} className={mode === 'trend' ? 'active' : ''} onClick={() => setMode('trend')}>实际日期趋势</button>
@@ -577,9 +578,9 @@ export function ChartsPage() {
         </div>
       </div>}
       {indicators.length === 0
-        ? <div className="empty-state"><ChartNoAxesCombined /><h3>还没有可绘制的指标</h3><p>添加身体记录，或导入含数值指标的检查报告后，趋势图会自动出现。</p><a className="button primary" href="#/calendar"><CalendarPlus />添加身体记录</a></div>
+        ? <div className="empty-state"><ChartNoAxesCombined /><h3>还没有可绘制的指标</h3><p>添加身体记录或导入检查报告后自动生成。</p><a className="button primary" href="#/calendar"><CalendarPlus />添加身体记录</a></div>
         : mode === 'cycle' && chemotherapyCycles.length === 0
-          ? <div className="empty-state"><RotateCcw /><h3>还没有化疗周期</h3><p>先在病程日历中创建化疗事件并设置 Day 1。</p><a className="button primary" href="#/calendar"><CalendarPlus />创建化疗事件</a></div>
+          ? <div className="empty-state"><RotateCcw /><h3>还没有化疗周期</h3><p>在病程中创建化疗事件即可对比周期趋势。</p><a className="button primary" href="#/calendar"><CalendarPlus />创建化疗事件</a></div>
           : <TimeSeriesChart option={mode === 'trend' ? trendOption : cycleOption} onReady={registerChartInstance} />}
     </section>}
   </>

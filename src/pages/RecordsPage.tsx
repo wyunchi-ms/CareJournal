@@ -1,6 +1,6 @@
 import { format, parseISO } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
-import { FileImage, FileUp, Plus, RefreshCw, Save, ScanLine, Search, Trash2, X } from 'lucide-react'
+import { ChevronDown, FileImage, FileUp, Plus, RefreshCw, Save, ScanLine, Search, SlidersHorizontal, Trash2, TrendingUp, X } from 'lucide-react'
 import { useDeferredValue, useMemo, useState, useSyncExternalStore } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ChoicePicker } from '../components/ChoicePicker'
@@ -96,7 +96,7 @@ function RecordEditForm({ record, onCancel, onSaved }: { record: ExamRecord; onC
 
   return <form className="record-edit-form" onSubmit={submit}>
     <section className="edit-section">
-      <div className="edit-section-heading"><div><h3>报告信息</h3><p>修改后会同步更新关联的日历检查事件。</p></div></div>
+      <div className="edit-section-heading"><h3>报告信息</h3></div>
       <div className="form-grid">
         <ChoicePicker label="标准报告类型" options={REPORT_TYPES.map((item) => ({ value: item.label, label: item.label }))} value={form.normalizedReportType} onChange={(value) => set('normalizedReportType', value as string)} />
         <label>医院原报告名称<input value={form.reportType} onChange={(event) => set('reportType', event.target.value)} placeholder="例如：血细胞分析报告" /></label>
@@ -107,7 +107,7 @@ function RecordEditForm({ record, onCancel, onSaved }: { record: ExamRecord; onC
       </div>
     </section>
     <section className="edit-section">
-      <div className="edit-section-heading"><div><h3>指标明细</h3><p>{indicators.length} 项，点击名称展开编辑，异常状态按参考范围判断。</p></div><button type="button" className="icon-button tonal" aria-label="添加指标" title="添加指标" onClick={() => setIndicators((current) => [...current, { id: newId(), rawName: '', normalizedCode: 'OTHER', normalizedName: '', result: '', unit: '', referenceText: '' }])}><Plus aria-hidden="true" /></button></div>
+      <div className="edit-section-heading"><h3>指标明细 <small>{indicators.length} 项</small></h3><button type="button" className="icon-button tonal" aria-label="添加指标" title="添加指标" onClick={() => setIndicators((current) => [...current, { id: newId(), rawName: '', normalizedCode: 'OTHER', normalizedName: '', result: '', unit: '', referenceText: '' }])}><Plus aria-hidden="true" /></button></div>
       <div className="indicator-editor-list">
         {indicators.length === 0 && <p className="muted-text">这份报告暂时没有结构化指标。</p>}
         {indicators.map((item) => <RecordIndicatorEditor key={item.id} draft={item} original={record.indicators.find((original) => original.id === item.id)} onChange={(changes) => setIndicator(item.id, changes)} onRemove={() => setIndicators((current) => current.filter((candidate) => candidate.id !== item.id))} />)}
@@ -176,6 +176,7 @@ function RecordDetail({ record, mriExams, onClose, onRecognized, onOpenRecord }:
             <td title={item.rawName !== item.normalizedName ? `医院原始名称：${item.rawName}` : undefined}>
               <button type="button" className="indicator-trend-trigger" aria-label={`查看指标趋势：${item.normalizedName}`} onClick={(event) => { event.stopPropagation(); setTrendIndicator(item) }}>
                 <strong>{item.normalizedName}{item.unit && <span className="indicator-unit">（{item.unit}）</span>}</strong>
+                <TrendingUp className="indicator-trend-cue" aria-hidden="true" />
               </button>
             </td>
             <td><strong>{resultText(item)}</strong><span className="sr-only">{flagLabel(item.abnormalFlag)}</span></td>
@@ -198,9 +199,9 @@ function RecordDetail({ record, mriExams, onClose, onRecognized, onOpenRecord }:
     </>}
     {recognizeError && <p className="form-error record-detail-action-error" role="alert">{recognizeError}</p>}
     <div className="record-detail-actions">
-      <button className="icon-button danger" aria-label="删除记录" title="删除记录" onClick={() => setDeleteConfirming(true)}><Trash2 aria-hidden="true" /></button>
-      <button type="button" className="icon-button tonal" aria-label={recognizing ? '重新识别中…' : '重新识别'} aria-busy={recognizing} disabled={recognizing || record.images.length === 0} onClick={() => void recognizeAgain()} title={record.images.length === 0 ? '这份记录没有原始文件' : '用原始文件重新识别并更新当前记录'}>
-        {recognizing ? <span className="spinner" /> : <RefreshCw aria-hidden="true" />}
+      <button className="button danger ghost" aria-label="删除记录" title="删除记录" onClick={() => setDeleteConfirming(true)}><Trash2 aria-hidden="true" />删除</button>
+      <button type="button" className="button secondary" aria-label={recognizing ? '重新识别中…' : '重新识别'} aria-busy={recognizing} disabled={recognizing || record.images.length === 0} onClick={() => void recognizeAgain()} title={record.images.length === 0 ? '这份记录没有原始文件' : '用原始文件重新识别并更新当前记录'}>
+        {recognizing ? <span className="spinner" /> : <RefreshCw aria-hidden="true" />}{recognizing ? '识别中…' : '重新识别'}
       </button>
     </div>
     {deleteConfirming && <ConfirmSheet
@@ -234,6 +235,7 @@ export function RecordsPage() {
   const [toDate, setToDate] = useState('')
   const [department, setDepartment] = useState('')
   const [attachment, setAttachment] = useState('')
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const [selected, setSelected] = useState<ExamRecord | null>(() =>
     requestedRecordId ? records.find((record) => record.id === requestedRecordId) ?? null : null)
   const [editing, setEditing] = useState(false)
@@ -279,6 +281,9 @@ export function RecordsPage() {
   const mriSelected = selectedTypes.length === 1 && selectedTypes[0] === mriGroup?.label
   const departments = useMemo(() => [...new Set(records.map((record) => record.department?.trim()).filter(Boolean))]
     .sort((a, b) => a!.localeCompare(b!, 'zh-CN')), [records])
+  const advancedFilterCount = (fromDate || toDate ? 1 : 0) + (department ? 1 : 0) + (attachment ? 1 : 0)
+  const attachmentLabel = attachment === 'attached' ? '有附件' : attachment === 'none' ? '无附件' : attachment === 'dicom' ? '有 DICOM 原件' : ''
+  const hasAnyFilters = selectedTypes.length > 0 || selectedHospitals.length > 0 || advancedFilterCount > 0
 
   const filtered = useMemo(() => records.filter((record) => {
     const normalizedType = recordDisplayType(record)
@@ -352,24 +357,51 @@ export function RecordsPage() {
       />
       <Link className="icon-button records-import-button" to="/import" aria-label="导入报告" title="导入报告"><FileUp /></Link>
     </section>}
-    {browser && records.length > 0 && <details className="card records-advanced">
-      <summary>更多筛选{(fromDate || toDate || department || attachment) && '（已选）'}</summary>
-      <div className="settings-form-grid">
-        <label>起始日期<input type="date" value={fromDate} max={toDate || undefined} onChange={(event) => setFromDate(event.target.value)} /></label>
-        <label>结束日期<input type="date" value={toDate} min={fromDate || undefined} onChange={(event) => setToDate(event.target.value)} /></label>
-        <label>科室<select value={department} onChange={(event) => setDepartment(event.target.value)}><option value="">不限</option>{departments.map((item) => <option key={item}>{item}</option>)}</select></label>
-        <label>原始文件<select value={attachment} onChange={(event) => setAttachment(event.target.value)}><option value="">不限</option><option value="attached">有附件</option><option value="none">无附件</option><option value="dicom">有 DICOM 原件</option></select></label>
-      </div>
-      {(fromDate || toDate || department || attachment) && <button className="text-button" type="button" onClick={() => { setFromDate(''); setToDate(''); setDepartment(''); setAttachment('') }}>清除更多筛选</button>}
-    </details>}
-    {mriGroup && <button type="button" className="button secondary records-mri-shortcut" aria-pressed={mriSelected} onClick={() => {
-      setSelectedTypes(mriSelected ? [] : [mriGroup.label])
-      if (!mriSelected) setSelectedHospitals([])
-    }}><ScanLine aria-hidden="true" />核磁影像 <small>{mriGroup.count} 份检查 · 查看影像与报告</small></button>}
-    {records.length > 0 && (selectedTypes.length > 0 || selectedHospitals.length > 0) && <div className="active-filter-row" aria-label="已选筛选条件">
+    {records.length > 0 && (browser || mriGroup) && <div className="records-subbar">
+      {mriGroup && <button type="button" className="button secondary records-mri-shortcut" aria-pressed={mriSelected} onClick={() => {
+        setSelectedTypes(mriSelected ? [] : [mriGroup.label])
+        if (!mriSelected) setSelectedHospitals([])
+      }}><ScanLine aria-hidden="true" />核磁影像 <small>{mriGroup.count} 份检查</small></button>}
+      {browser && <button type="button" className={`button secondary records-advanced-toggle${advancedOpen ? ' open' : ''}`} aria-expanded={advancedOpen} aria-pressed={advancedOpen || advancedFilterCount > 0} onClick={() => setAdvancedOpen((current) => !current)}>
+        <SlidersHorizontal aria-hidden="true" />
+        <span>更多筛选</span>
+        {advancedFilterCount > 0 && <small className="records-advanced-count">{advancedFilterCount}</small>}
+        <ChevronDown className="records-advanced-chevron" aria-hidden="true" />
+      </button>}
+      {browser && advancedOpen && <div className="records-advanced-bar" role="region" aria-label="更多筛选条件">
+        <div className="records-filter-field records-filter-dates">
+          <span className="records-filter-label">日期</span>
+          <div className="records-date-range">
+            <input type="date" aria-label="起始日期" value={fromDate} max={toDate || undefined} onChange={(event) => setFromDate(event.target.value)} />
+            <span className="records-date-sep" aria-hidden="true">至</span>
+            <input type="date" aria-label="结束日期" value={toDate} min={fromDate || undefined} onChange={(event) => setToDate(event.target.value)} />
+          </div>
+        </div>
+        {departments.length > 0 && <label className="records-filter-field">
+          <span className="records-filter-label">科室</span>
+          <select value={department} onChange={(event) => setDepartment(event.target.value)}>
+            <option value="">不限</option>
+            {departments.map((item) => <option key={item}>{item}</option>)}
+          </select>
+        </label>}
+        <label className="records-filter-field">
+          <span className="records-filter-label">文件</span>
+          <select value={attachment} onChange={(event) => setAttachment(event.target.value)}>
+            <option value="">不限</option>
+            <option value="attached">有附件</option>
+            <option value="none">无附件</option>
+            <option value="dicom">有 DICOM 原件</option>
+          </select>
+        </label>
+      </div>}
+    </div>}
+    {records.length > 0 && hasAnyFilters && <div className="active-filter-row" aria-label="已选筛选条件">
       {selectedTypes.map((type) => <button key={`type:${type}`} type="button" className="filter-chip" onClick={() => toggleType(type)} aria-label={`移除类型筛选：${type}`}><span>类型：{type}</span><X /></button>)}
       {selectedHospitals.map((hospital) => <button key={`hospital:${hospital}`} type="button" className="filter-chip hospital" onClick={() => toggleHospital(hospital)} aria-label={`移除医院筛选：${hospital}`}><span>医院：{hospital}</span><X /></button>)}
-      <button type="button" className="text-button" onClick={() => { setSelectedTypes([]); setSelectedHospitals([]) }}>清除全部</button>
+      {(fromDate || toDate) && <button type="button" className="filter-chip" onClick={() => { setFromDate(''); setToDate('') }} aria-label="移除日期筛选"><span>日期：{fromDate || '不限'} ~ {toDate || '不限'}</span><X /></button>}
+      {department && <button type="button" className="filter-chip" onClick={() => setDepartment('')} aria-label={`移除科室筛选：${department}`}><span>科室：{department}</span><X /></button>}
+      {attachmentLabel && <button type="button" className="filter-chip" onClick={() => setAttachment('')} aria-label={`移除文件筛选：${attachmentLabel}`}><span>文件：{attachmentLabel}</span><X /></button>}
+      <button type="button" className="text-button" onClick={() => { setSelectedTypes([]); setSelectedHospitals([]); setFromDate(''); setToDate(''); setDepartment(''); setAttachment('') }}>清除全部</button>
     </div>}
     {listEditMode && <div className="list-edit-toolbar records-edit-toolbar" aria-label="批量管理检查记录">
       <label className="selection-control"><input type="checkbox" checked={filtered.length > 0 && filtered.every((record) => selectedRecordIds.includes(record.id))} onChange={(event) => setSelectedRecordIds(event.target.checked ? filtered.map((record) => record.id) : [])} /><span>全选</span></label>
@@ -379,10 +411,10 @@ export function RecordsPage() {
     </div>}
     <div className={wide && selected ? 'browser-records-split' : undefined}>
     <section className="record-list card">
-      {records.length > 0 && <div className="section-heading"><h2>记录列表</h2><div className="record-list-heading-actions"><small>显示 {filtered.length} 条</small><IndicatorOrganizer /></div></div>}
+      {records.length > 0 && <div className="section-heading record-list-bar"><div className="record-list-heading-actions"><small>显示 {filtered.length} 条</small><IndicatorOrganizer /></div></div>}
       {filtered.length === 0 && (records.length === 0
-        ? <div className="empty-state collection-empty-state"><FileImage /><h2>还没有检查记录</h2><p>导入第一份检查报告后，这里会按日期整理报告、指标和异常结果。</p><Link className="button primary" to="/import"><FileUp />导入第一份报告</Link></div>
-        : <div className="empty-state filtered-empty-state"><Search /><h3>没有符合条件的记录</h3><p>调整搜索词或移除筛选条件后再试。</p></div>)}
+        ? <div className="empty-state collection-empty-state"><FileImage /><h2>还没有检查记录</h2><p>导入报告后，自动提取日期、指标与异常项。</p><Link className="button primary" to="/import"><FileUp />导入第一份报告</Link></div>
+        : <div className="empty-state filtered-empty-state"><Search /><h3>没有符合条件的记录</h3><p>换个关键词或清除筛选试试。</p></div>)}
       <div className="record-date-groups">
         {dateGroups.map((group) => {
           const hasDate = /^\d{4}-\d{2}-\d{2}$/.test(group.date)

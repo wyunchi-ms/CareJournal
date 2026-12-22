@@ -65,6 +65,7 @@ export function Modal({ title, onClose, children, wide = false, swipeToClose = f
   useEffect(() => { onCloseRef.current = onClose }, [onClose])
   useEffect(() => {
     const id = stackId.current
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     registerModal(id, () => onCloseRef.current())
     lockPageScroll()
     const handler = (event: KeyboardEvent) => { if (event.key === 'Escape' && isTopModal(id)) onCloseRef.current() }
@@ -73,6 +74,9 @@ export function Modal({ title, onClose, children, wide = false, swipeToClose = f
       window.removeEventListener('keydown', handler)
       unregisterModal(id)
       unlockPageScroll()
+      if (previousFocus && previousFocus.isConnected && !document.querySelector('[role="dialog"]')) {
+        previousFocus.focus({ preventScroll: true })
+      }
     }
   }, [])
 
@@ -96,6 +100,7 @@ export function Modal({ title, onClose, children, wide = false, swipeToClose = f
   return (
     <div className={`modal-backdrop${bottomSheet ? ' bottom-sheet-backdrop' : ''}`} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <section className={`modal-card${wide ? ' wide' : ''}${bottomSheet ? ' bottom-sheet' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} onTouchStart={startSwipe} onTouchEnd={finishSwipe}>
+        <span className="modal-sheet-handle" aria-hidden="true" />
         <header className="modal-header">
           <h2 id={titleId}>{title}</h2>
           {headerAction}

@@ -1,4 +1,4 @@
-import { AlertCircle, Camera, CheckCircle2, Clock3, FileImage, FileText, FileUp, FolderOpen, RefreshCw, Settings2, Trash2, XCircle } from 'lucide-react'
+import { AlertCircle, Camera, CheckCircle2, Clock3, FileImage, FileText, FileUp, FolderOpen, RefreshCw, Settings2, Trash2, X, XCircle } from 'lucide-react'
 import { Capacitor } from '@capacitor/core'
 import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
@@ -154,6 +154,7 @@ export function ImportPage() {
   const showAndroidDirectoryImport = canImportAndroidFolder()
   const [preparing, setPreparing] = useState<PreparationProgress | null>(null)
   const [scanning, setScanning] = useState(false)
+  const [dragOver, setDragOver] = useState(false)
   const [message, setMessage] = useState('')
   const [queueEditMode, setQueueEditMode] = useState(false)
   const [selectedJobIds, setSelectedJobIds] = useState<string[]>([])
@@ -209,7 +210,7 @@ export function ImportPage() {
     }
     const progress: PreparationProgress = { done: 0, total: selected.length, added: 0, skipped: 0, failed: 0 }
     setPreparing({ ...progress })
-    setMessage('正在读取、校验并加入后台队列…')
+    setMessage('正在加入队列…')
 
     for (const file of selected) {
       try {
@@ -224,7 +225,7 @@ export function ImportPage() {
         setPreparing({ ...progress })
       }
     }
-    setMessage(`已加入 ${progress.added} 个文件${progress.skipped ? `，跳过 ${progress.skipped} 个重复文件` : ''}${ignored ? `，忽略 ${ignored} 个不支持的文件` : ''}${progress.failed ? `，${progress.failed} 个文件读取失败` : ''}。队列将在后台继续处理。`)
+    setMessage(`已加入 ${progress.added} 个文件${progress.skipped ? `，跳过 ${progress.skipped} 个重复` : ''}${ignored ? `，忽略 ${ignored} 个不支持格式` : ''}${progress.failed ? `，${progress.failed} 个读取失败` : ''}`)
     setPreparing(null)
   }
 
@@ -331,7 +332,7 @@ export function ImportPage() {
         }
       }
       const folder = result.folderName ? `“${result.folderName}”` : '文件夹'
-      setMessage(`${folder}扫描到 ${result.files.length} 张图片，已加入 ${progress.added} 张${progress.skipped ? `，跳过 ${progress.skipped} 张已导入或已排队图片` : ''}${progress.failed ? `，${progress.failed} 张加入失败` : ''}。队列将在后台逐张读取和识别。`)
+      setMessage(`${folder}扫描到 ${result.files.length} 张图片，已加入 ${progress.added} 张${progress.skipped ? `，跳过 ${progress.skipped} 张重复` : ''}${progress.failed ? `，${progress.failed} 张失败` : ''}`)
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '文件夹扫描失败，请重试。')
     } finally {
@@ -343,53 +344,53 @@ export function ImportPage() {
   return (
     <>
       <div className="import-layout">
-        <section className="upload-card card mri-upload-card" aria-labelledby="mri-upload-title">
+        <section
+          className={`upload-card card${dragOver ? ' dragging' : ''}`}
+          aria-labelledby="report-upload-title"
+          onDragOver={(event) => {
+            if (busy || !Array.from(event.dataTransfer.types).includes('Files')) return
+            event.preventDefault()
+            event.dataTransfer.dropEffect = 'copy'
+            if (!dragOver) setDragOver(true)
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false)
+          }}
+          onDrop={(event) => {
+            event.preventDefault()
+            setDragOver(false)
+            if (!busy) void selectFiles(event.dataTransfer.files)
+          }}
+        >
           <div className="section-heading">
-            <div><p className="eyebrow">原始医学影像</p><h2 id="mri-upload-title">导入 MRI 检查</h2></div>
+            <h2 id="report-upload-title">导入检查报告</h2>
           </div>
-          <p className="muted-text">选择 DICOM 原始影像及其 PDF/图片报告，作为一条检查记录保存在本机；打开过的云端影像会缓存到本机。</p>
-          <input
-            ref={mriInputRef}
-            className="sr-only"
-            type="file"
-            accept=".dcm,.dicom,application/dicom,image/*,application/pdf,.pdf"
-            multiple
-            onChange={(event) => { void selectMriFiles(event.target.files); event.target.value = '' }}
-          />
-          <div className="source-actions">
-            <button type="button" className="button secondary" disabled={mriBusy || mriSaving} onClick={() => mriInputRef.current?.click()}><FileUp />选择 DICOM、图片或 PDF</button>
-            <span className="muted-text">{mriImages.length} 个文件已选</span>
-          </div>
-          <div className="mri-record-fields">
-            <label>检查日期<input type="date" value={mriDate} onChange={(event) => setMriDate(event.target.value)} /></label>
-            <label>医院（可选）<input value={mriHospital} onChange={(event) => setMriHospital(event.target.value)} /></label>
-            <label>备注（可选）<textarea rows={2} value={mriSummary} onChange={(event) => setMriSummary(event.target.value)} /></label>
-          </div>
-          {mriImages.length > 0 && <ul className="mri-file-list">{mriImages.map((image, index) => (
-            <li key={`${image.id}-${index}`}><span>{image.name}</span><small>{image.mimeType === 'application/dicom' ? 'DICOM 原始影像' : image.mimeType}</small><button type="button" className="text-button" aria-label={`移除 ${image.name}`} onClick={() => setMriImages((current) => current.filter((_, itemIndex) => itemIndex !== index))}>移除</button></li>
-          ))}</ul>}
-          {mriBusy && <p className="status-message" role="status"><span className="spinner" />正在读取并保存 MRI 文件…</p>}
-          {mriMessage && <p className="status-message" role="status">{mriMessage}</p>}
-          {mriError && <p className="form-error" role="alert">{mriError}</p>}
-          <button type="button" className="button primary" disabled={mriBusy || mriSaving || !mriImages.length} onClick={() => void saveMriRecord()}>
-            {mriSaving ? <span className="spinner" /> : <CheckCircle2 />}保存 MRI 检查记录
-          </button>
-        </section>
-        <section className="upload-card card">
           <input ref={inputRef} className="sr-only" type="file" accept="image/*,application/pdf,.pdf" multiple onChange={(event) => { void selectFiles(event.target.files); event.target.value = '' }} />
           {showWebDirectoryImport && <input ref={directoryRef} className="sr-only" type="file" accept="image/*" multiple {...directoryInputAttributes} onChange={(event) => { void selectFiles(event.target.files); event.target.value = '' }} />}
           <input ref={cameraRef} className="sr-only" type="file" accept="image/*" capture="environment" onChange={(event) => { void selectFiles(event.target.files); event.target.value = '' }} />
           <div className="source-actions" aria-label="导入方式">
-            <button className="icon-button tonal" aria-label="拍照导入" title="拍照导入" disabled={busy} onClick={() => cameraRef.current?.click()}><Camera aria-hidden="true" /></button>
-            <button className="icon-button primary" aria-label="选择图片/PDF" title="选择图片/PDF" disabled={busy} onClick={() => inputRef.current?.click()}><FileUp aria-hidden="true" /></button>
-            {showWebDirectoryImport && <button className="icon-button" aria-label="导入文件夹" title="导入文件夹" disabled={busy} onClick={() => directoryRef.current?.click()}><FolderOpen aria-hidden="true" /></button>}
-            {showAndroidDirectoryImport && <button className="icon-button" aria-label="扫描文件夹" title="扫描文件夹" disabled={busy} onClick={() => void selectAndroidFolder()}><FolderOpen aria-hidden="true" /></button>}
+            <div className="source-action-item">
+              <button className="icon-button tonal" aria-label="拍照导入" title="拍照导入" disabled={busy} onClick={() => cameraRef.current?.click()}><Camera aria-hidden="true" /></button>
+              <span aria-hidden="true">拍照</span>
+            </div>
+            <div className="source-action-item">
+              <button className="icon-button primary" aria-label="选择图片/PDF" title="选择图片/PDF" disabled={busy} onClick={() => inputRef.current?.click()}><FileUp aria-hidden="true" /></button>
+              <span aria-hidden="true">图片 / PDF</span>
+            </div>
+            {showWebDirectoryImport && <div className="source-action-item">
+              <button className="icon-button" aria-label="导入文件夹" title="导入文件夹" disabled={busy} onClick={() => directoryRef.current?.click()}><FolderOpen aria-hidden="true" /></button>
+              <span aria-hidden="true">文件夹</span>
+            </div>}
+            {showAndroidDirectoryImport && <div className="source-action-item">
+              <button className="icon-button" aria-label="扫描文件夹" title="扫描文件夹" disabled={busy} onClick={() => void selectAndroidFolder()}><FolderOpen aria-hidden="true" /></button>
+              <span aria-hidden="true">文件夹</span>
+            </div>}
           </div>
 
           {!llmConfigured && <div className="llm-setup-callout callout warning" role="alert">
             <AlertCircle />
-            <span><strong>识别检查报告前需要配置 LLM</strong><small>你可以先加入图片或 PDF，文件会保存在本地队列，配置完成后自动开始处理。</small></span>
-            <Link className="icon-button tonal" to="/settings#llm-settings" aria-label="去配置 LLM" title="去配置 LLM"><Settings2 aria-hidden="true" /></Link>
+            <span><strong>识别检查报告前需要配置 LLM</strong><small>可先加入队列，配置后自动开始识别。</small></span>
+            <Link className="button secondary llm-setup-link" to="/settings#llm-settings" aria-label="去配置 LLM"><Settings2 aria-hidden="true" />去配置</Link>
           </div>}
 
           {scanning && !preparing && <div className="preparation-progress" role="status"><div><span className="spinner" /><strong>正在扫描文件夹及子文件夹</strong></div></div>}
@@ -398,10 +399,10 @@ export function ImportPage() {
             <div><span className="spinner" /><strong>正在准备文件 {preparing.done}/{preparing.total}</strong><span>{Math.round(preparing.done / preparing.total * 100)}%</span></div>
             <progress max={preparing.total} value={preparing.done} aria-label="文件准备进度" />
           </div>}
-          {message && <div className="status-message" role="status"><FileImage /><span>{message}</span></div>}
+          {message && <div className="status-message dismissible" role="status"><FileImage /><span>{message}</span><button type="button" className="icon-button status-dismiss" aria-label="关闭提示" onClick={() => setMessage('')}><X aria-hidden="true" /></button></div>}
           {ocrQueueStats.total > 0 && <section className="queue-summary" aria-label="OCR 总体进度">
             <div className="section-heading">
-              <div><p className="eyebrow">后台队列</p><h2>{activeCount > 0 ? `正在处理 ${ocrQueueStats.completed + ocrQueueStats.failed + 1}/${ocrQueueStats.total}` : '队列处理结果'}</h2></div>
+              <h2>{activeCount > 0 ? `正在处理 ${ocrQueueStats.completed + ocrQueueStats.failed + 1}/${ocrQueueStats.total}` : '识别队列'}</h2>
               <strong>{ocrQueueStats.progress}%</strong>
             </div>
             <progress max="100" value={ocrQueueStats.progress} />
@@ -411,9 +412,9 @@ export function ImportPage() {
               <span><i className="completed" />完成 {ocrQueueStats.completed}</span>
               <span><i className="failed" />失败 {ocrQueueStats.failed}</span>
             </div>
-            <div className="queue-actions">
-              {ocrQueueStats.failed > 0 && <button className="button secondary" onClick={() => void retryAllFailedOcrJobs()}><RefreshCw />重试全部失败项</button>}
-            </div>
+            {ocrQueueStats.failed > 0 && <div className="queue-actions">
+              <button className="button secondary" onClick={() => void retryAllFailedOcrJobs()}><RefreshCw />重试全部失败项</button>
+            </div>}
           </section>}
 
           {queueEditMode && <div className="list-edit-toolbar" aria-label="批量管理识别任务">
@@ -436,13 +437,48 @@ export function ImportPage() {
               onRemove={() => setDeletingJobIds([job.id])}
             />)}
           </div>
-          {ocrJobs.length === 0 && !preparing && <div className="empty-queue"><FileImage /><h2>还没有识别任务</h2><p>从上方拍照、选择图片或 PDF，文件会按顺序加入后台识别队列。</p></div>}
+          {ocrJobs.length === 0 && !preparing && <div className="empty-queue"><FileImage /><h2>还没有识别任务</h2><p>选择图片或 PDF 后将在后台自动识别。</p></div>}
+        </section>
+
+        <section className="upload-card card mri-upload-card" aria-labelledby="mri-upload-title">
+          <div className="section-heading">
+            <h2 id="mri-upload-title">导入 MRI 影像</h2>
+            {mriImages.length > 0 && <span className="muted-text">已选 {mriImages.length} 个文件</span>}
+          </div>
+          <p className="muted-text">支持 DICOM 原片与对应报告，合并保存为一条记录。</p>
+          <input
+            ref={mriInputRef}
+            className="sr-only"
+            type="file"
+            accept=".dcm,.dicom,application/dicom,image/*,application/pdf,.pdf"
+            multiple
+            onChange={(event) => { void selectMriFiles(event.target.files); event.target.value = '' }}
+          />
+          <div className="mri-picker-row">
+            <button type="button" className="button secondary" disabled={mriBusy || mriSaving} onClick={() => mriInputRef.current?.click()}><FileUp />选择 DICOM、图片或 PDF</button>
+          </div>
+          {mriImages.length > 0 && <>
+            <ul className="mri-file-list">{mriImages.map((image, index) => (
+              <li key={`${image.id}-${index}`}><span>{image.name}</span><small>{image.mimeType === 'application/dicom' ? 'DICOM' : image.mimeType}</small><button type="button" className="text-button" aria-label={`移除 ${image.name}`} onClick={() => setMriImages((current) => current.filter((_, itemIndex) => itemIndex !== index))}>移除</button></li>
+            ))}</ul>
+            <div className="mri-record-fields">
+              <label>检查日期<input type="date" value={mriDate} onChange={(event) => setMriDate(event.target.value)} /></label>
+              <label>医院（可选）<input value={mriHospital} onChange={(event) => setMriHospital(event.target.value)} /></label>
+              <label>备注（可选）<textarea rows={2} value={mriSummary} onChange={(event) => setMriSummary(event.target.value)} /></label>
+            </div>
+            <button type="button" className="button primary" disabled={mriBusy || mriSaving} onClick={() => void saveMriRecord()}>
+              {mriSaving ? <span className="spinner" /> : <CheckCircle2 />}保存 MRI 检查记录
+            </button>
+          </>}
+          {mriBusy && <p className="status-message" role="status"><span className="spinner" />正在读取 MRI 文件…</p>}
+          {mriMessage && <div className="status-message dismissible" role="status"><span>{mriMessage}</span><button type="button" className="icon-button status-dismiss" aria-label="关闭 MRI 提示" onClick={() => setMriMessage('')}><X aria-hidden="true" /></button></div>}
+          {mriError && <p className="form-error" role="alert">{mriError}</p>}
         </section>
       </div>
       {deletingJobIds.length > 0 && <ConfirmSheet
         title={deletingJobIds.length > 1 ? '批量移除识别任务' : '移除识别任务'}
         message={`确定移除选中的 ${deletingJobIds.length} 个任务吗？`}
-        description="正在处理的任务不会进入可选范围；已写入的检查记录不会被删除。"
+        description="不影响已生成的检查记录。"
         busy={deleteBusy}
         error={deleteError}
         onCancel={() => { setDeletingJobIds([]); setDeleteError('') }}
