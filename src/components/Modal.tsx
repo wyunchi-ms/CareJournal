@@ -1,5 +1,6 @@
 import { Pencil, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode, type TouchEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { isTopModal, registerModal, unregisterModal } from './modalStack'
 
 let scrollLockCount = 0
@@ -135,7 +136,7 @@ export function Modal({ title, onClose, children, wide = false, swipeToClose = f
     setSheetOffset(0)
   }
 
-  return (
+  const content = (
     <div className={`modal-backdrop${bottomSheet ? ' bottom-sheet-backdrop' : ''}`} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <section
         className={`modal-card${wide ? ' wide' : ''}${bottomSheet ? ' bottom-sheet' : ''}${sheetOffset > 0 ? ' sheet-dragging' : ''}`}
@@ -164,4 +165,6 @@ export function Modal({ title, onClose, children, wide = false, swipeToClose = f
       </section>
     </div>
   )
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content
 }

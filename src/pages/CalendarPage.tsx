@@ -514,8 +514,9 @@ export function CalendarPage() {
           onClickCapture={suppressClickAfterSwipe}
         >
           <div className="calendar-toolbar">
-            <div className="month-switcher"><button className="icon-button" aria-label="上个月" title="上个月" onClick={() => changeMonth('previous')}><ChevronLeft /></button><strong key={monthKey} className={`calendar-month-label${transitionClass}`}>{format(month, 'yyyy年M月', { locale: zhCN })}</strong><button className="icon-button" aria-label="下个月" title="下个月" onClick={() => changeMonth('next')}><ChevronRight /></button><button className="text-button calendar-today" onClick={goToToday}>今天</button></div>
+            <div className="month-switcher"><button className="icon-button" aria-label="上个月" title="上个月" onClick={() => changeMonth('previous')}><ChevronLeft /></button><strong key={monthKey} className={`calendar-month-label${transitionClass}`}>{format(month, 'yyyy年M月', { locale: zhCN })}</strong><button className="icon-button" aria-label="下个月" title="下个月" onClick={() => changeMonth('next')}><ChevronRight /></button></div>
             <div className="calendar-toolbar-actions">
+              <button className="text-button calendar-today" onClick={goToToday}>今天</button>
               <ChoicePicker compact iconOnly multiple allLabel="全部事件" selectionNoun="类" label="事件筛选" icon={<Filter />} options={eventFilterOptions} value={filters} onChange={(value) => setFilters(value as EventType[])} />
               <button className="icon-button calendar-create-button" aria-label="新建事件" title="新建事件" onClick={() => setEventDialog({ mode: 'new' })}><Plus /></button>
             </div>
@@ -542,9 +543,10 @@ export function CalendarPage() {
         <section className="agenda card" aria-label="选中日期的事件">
           <div className="section-heading agenda-heading">
             <h2 className="agenda-date-hero tabular-nums">
-              <span className="agenda-day-num">{format(parseISO(selectedDate), 'd')}</span>
-              <span className="agenda-day-meta">
-                <strong>{format(parseISO(selectedDate), 'M月d日')}</strong>
+              <span className="sr-only">{format(parseISO(selectedDate), 'M月d日 EEEE', { locale: zhCN })}</span>
+              <span className="agenda-day-num" aria-hidden="true">{format(parseISO(selectedDate), 'd')}</span>
+              <span className="agenda-day-meta" aria-hidden="true">
+                <strong>{format(parseISO(selectedDate), 'yyyy年M月')}</strong>
                 <small>{format(parseISO(selectedDate), 'EEEE', { locale: zhCN })}</small>
               </span>
             </h2>
