@@ -1,5 +1,6 @@
 import { Pencil, X } from 'lucide-react'
-import { useEffect, useId, useRef, type ReactNode, type TouchEvent } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode, type TouchEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { isTopModal, registerModal, unregisterModal } from './modalStack'
 
 let scrollLockCount = 0
@@ -62,6 +63,8 @@ export function Modal({ title, onClose, children, wide = false, swipeToClose = f
   const stackId = useRef(Symbol(title))
   const onCloseRef = useRef(onClose)
   const touchStart = useRef<{ x: number; y: number; enabled: boolean } | null>(null)
+  const sheetDragRef = useRef<{ y: number; lastY: number; lastTime: number; velocity: number } | null>(null)
+  const [sheetOffset, setSheetOffset] = useState(0)
   useEffect(() => { onCloseRef.current = onClose }, [onClose])
   useEffect(() => {
     const id = stackId.current
@@ -97,17 +100,71 @@ export function Modal({ title, onClose, children, wide = false, swipeToClose = f
     if (deltaX >= 90 && Math.abs(deltaX) > Math.abs(deltaY) * 1.35) onClose()
   }
 
-  return (
+  const startSheetDrag = (event: TouchEvent<HTMLElement>) => {
+    if (!isTopModal(stackId.current) || event.touches.length !== 1) return
+    const target = event.target instanceof Element ? event.target : null
+    if (target?.closest('button, a, input, select, textarea')) return
+    const y = event.touches[0].clientY
+    sheetDragRef.current = { y, lastY: y, lastTime: performance.now(), velocity: 0 }
+  }
+
+  const moveSheetDrag = (event: TouchEvent<HTMLElement>) => {
+    const drag = sheetDragRef.current
+    if (!drag || event.touches.length !== 1) return
+    const y = event.touches[0].clientY
+    const delta = y - drag.y
+    if (delta <= 0) {
+      setSheetOffset(0)
+      return
+    }
+    const now = performance.now()
+    drag.velocity = (y - drag.lastY) / Math.max(1, now - drag.lastTime)
+    drag.lastY = y
+    drag.lastTime = now
+    setSheetOffset(delta)
+  }
+
+  const endSheetDrag = () => {
+    const drag = sheetDragRef.current
+    sheetDragRef.current = null
+    if (!drag) return
+    if (sheetOffset > 96 || drag.velocity > 0.55) {
+      setSheetOffset(0)
+      onClose()
+      return
+    }
+    setSheetOffset(0)
+  }
+
+  const content = (
     <div className={`modal-backdrop${bottomSheet ? ' bottom-sheet-backdrop' : ''}`} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <section className={`modal-card${wide ? ' wide' : ''}${bottomSheet ? ' bottom-sheet' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} onTouchStart={startSwipe} onTouchEnd={finishSwipe}>
-        <span className="modal-sheet-handle" aria-hidden="true" />
-        <header className="modal-header">
-          <h2 id={titleId}>{title}</h2>
-          {headerAction}
-          {!hideClose && <button className="icon-button" onClick={onClose} aria-label="关闭" title="关闭"><X /></button>}
-        </header>
+      <section
+        className={`modal-card${wide ? ' wide' : ''}${bottomSheet ? ' bottom-sheet' : ''}${sheetOffset > 0 ? ' sheet-dragging' : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        style={sheetOffset > 0 ? { transform: `translate3d(0, ${sheetOffset}px, 0)` } : undefined}
+        onTouchStart={startSwipe}
+        onTouchEnd={finishSwipe}
+      >
+        <div
+          className="modal-sheet-drag-zone"
+          onTouchStart={startSheetDrag}
+          onTouchMove={moveSheetDrag}
+          onTouchEnd={endSheetDrag}
+          onTouchCancel={endSheetDrag}
+        >
+          <span className="modal-sheet-handle" aria-hidden="true" />
+          <header className="modal-header">
+            <h2 id={titleId}>{title}</h2>
+            {headerAction}
+            {!hideClose && <button className="icon-button" onClick={onClose} aria-label="关闭" title="关闭"><X /></button>}
+          </header>
+        </div>
         <div className={`modal-body${bodyClassName ? ` ${bodyClassName}` : ''}`}>{children}</div>
       </section>
     </div>
   )
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content
 }

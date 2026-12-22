@@ -27,7 +27,13 @@ interface SwipeableListItemProps {
 }
 
 const ACTION_WIDTH = 76
-const REVEAL_THRESHOLD = .45
+const REVEAL_THRESHOLD = .42
+const FLING_VELOCITY_THRESHOLD = 0.32
+
+function rubberband(overshoot: number, dimension: number, constant = 0.55) {
+  if (overshoot <= 0 || dimension <= 0) return 0
+  return (overshoot * dimension * constant) / (dimension + constant * overshoot)
+}
 
 export function SwipeableListItem({
   itemId,
@@ -46,7 +52,7 @@ export function SwipeableListItem({
 }: SwipeableListItemProps) {
   const [internalRevealed, setInternalRevealed] = useState(false)
   const [dragOffset, setDragOffset] = useState<number | null>(null)
-  const startRef = useRef<{ x: number; y: number; offset: number } | null>(null)
+  const startRef = useRef<{ x: number; y: number; offset: number; lastX: number; lastTime: number; velocity: number } | null>(null)
   const offsetRef = useRef(0)
   const movedRef = useRef(false)
   const suppressClickRef = useRef(false)
@@ -70,7 +76,8 @@ export function SwipeableListItem({
     if (editMode || event.pointerType === 'mouse') return
     if ((event.target as HTMLElement).closest('[data-list-gesture-ignore]')) return
     const offset = isRevealed ? -actionWidth : 0
-    startRef.current = { x: event.clientX, y: event.clientY, offset }
+    const now = performance.now()
+    startRef.current = { x: event.clientX, y: event.clientY, offset, lastX: event.clientX, lastTime: now, velocity: 0 }
     offsetRef.current = offset
     movedRef.current = false
     if (onLongPress) {
@@ -98,15 +105,31 @@ export function SwipeableListItem({
     event.preventDefault()
     movedRef.current = true
     suppressClickRef.current = true
-    const offset = Math.max(-actionWidth, Math.min(0, startPoint.offset + deltaX))
+    const now = performance.now()
+    const dt = Math.max(1, now - startPoint.lastTime)
+    startPoint.velocity = (event.clientX - startPoint.lastX) / dt
+    startPoint.lastX = event.clientX
+    startPoint.lastTime = now
+    const rawOffset = startPoint.offset + deltaX
+    const offset = rawOffset < -actionWidth
+      ? -actionWidth - rubberband(-actionWidth - rawOffset, actionWidth * 0.75)
+      : rawOffset > 0
+        ? rubberband(rawOffset, 48, 0.35)
+        : rawOffset
     offsetRef.current = offset
     setDragOffset(offset)
   }
 
   function end(event: ReactPointerEvent<HTMLDivElement>) {
     clearLongPress()
-    if (startRef.current && movedRef.current && actionWidth) {
-      setRevealed(offsetRef.current <= -actionWidth * REVEAL_THRESHOLD)
+    const startPoint = startRef.current
+    if (startPoint && movedRef.current && actionWidth) {
+      const shouldReveal = startPoint.velocity < -FLING_VELOCITY_THRESHOLD
+        ? true
+        : startPoint.velocity > FLING_VELOCITY_THRESHOLD
+          ? false
+          : offsetRef.current <= -actionWidth * REVEAL_THRESHOLD
+      setRevealed(shouldReveal)
     }
     startRef.current = null
     setDragOffset(null)

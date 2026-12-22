@@ -181,7 +181,8 @@ export function ChemotherapyTemplateList({
       <div ref={listRef} className={`template-list${reorderMode ? ' reorder-mode' : ''}`}>
         {displayedTemplates.map((template) => {
           const dayPlans = getChemotherapyTemplateDayPlans(template)
-          const templateType = TREATMENT_PLAN_TYPES[getTreatmentPlanType(template)]
+          const planTypeKey = getTreatmentPlanType(template)
+          const templateType = TREATMENT_PLAN_TYPES[planTypeKey]
           const medicationCount = dayPlans.reduce((count, plan) => count + getChemotherapyDayMedications(plan).filter((item) => item.name.trim()).length, 0)
           return <SwipeableListItem
             itemId={template.id}
@@ -232,11 +233,12 @@ export function ChemotherapyTemplateList({
             <button
               type="button"
               className="template-row-main"
+              data-plan-type={planTypeKey}
               aria-disabled={reorderMode}
               onClick={() => { if (!reorderMode) onOpen(template) }}
             >
-              <span className="template-row-heading"><strong>{template.name}</strong><span className="plan-type-tag" data-plan-type={getTreatmentPlanType(template)}>{templateType.label}</span></span>
-              <small>{template.cycleLengthDays} 天一周期 · {dayPlans.map((plan) => `D${plan.day}`).join('、')} · {templateType.usesMedication ? `共 ${medicationCount} 条用药` : template.templateType === 'radiotherapy' ? `共 ${dayPlans.length} 次放疗` : `共 ${dayPlans.length} 项安排`}</small>
+              <span className="template-row-heading"><strong>{template.name}</strong><span className="plan-type-tag" data-plan-type={planTypeKey}>{templateType.label}</span></span>
+              <small className="tabular-nums">{template.cycleLengthDays} 天一周期 · {dayPlans.map((plan) => `D${plan.day}`).join('、')} · {templateType.usesMedication ? `共 ${medicationCount} 条用药` : template.templateType === 'radiotherapy' ? `共 ${dayPlans.length} 次放疗` : `共 ${dayPlans.length} 项安排`}</small>
               {template.regimen && <span className="template-row-regimen">{template.regimen}</span>}
             </button>
           </SwipeableListItem>

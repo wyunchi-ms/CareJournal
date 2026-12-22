@@ -74,7 +74,7 @@ export function TreatmentTimelinePage() {
     </div> : Array.from(years, ([year, group]) => <div className="timeline-year-group" key={year}>
       <h2 className="timeline-year" id={`timeline-year-${year}`}>{language === 'en' ? year : `${year} 年`}</h2>
       <ol className="timeline-list" role="list" aria-labelledby={`timeline-year-${year}`}>
-        {group.map((stage) => {
+        {group.map((stage, stageIndex) => {
           const type = stage.type === 'chemotherapy' ? text.chemo : stage.type === 'radiotherapy' ? text.radiation
             : stageTypeLabels[stage.type]?.[languageIndex[language]] ?? text.other
           const cycle = stage.cycleNumber == null ? null : text.cycle(stage.cycleNumber, stage.type === 'radiotherapy')
@@ -84,7 +84,7 @@ export function TreatmentTimelinePage() {
             ? [cycle, type, treatment && treatment !== type ? treatment : undefined].filter(Boolean).join(' · ')
             : stage.title
           const singleEvent = stage.events.length === 1 ? stage.events[0] : null
-          return <li key={stage.id}>
+          return <li key={stage.id} style={{ '--stagger-index': Math.min(stageIndex, 7) } as React.CSSProperties}>
             {singleEvent ? <div className="timeline-stage timeline-stage-direct" data-treatment-type={stage.type}>
               <Link className="timeline-stage-link" to={`/calendar?${new URLSearchParams({
                 month: singleEvent.startDate.slice(0, 7), date: singleEvent.startDate, eventId: singleEvent.id,

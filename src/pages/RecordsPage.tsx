@@ -166,11 +166,11 @@ function RecordDetail({ record, mriExams, onClose, onRecognized, onOpenRecord }:
   }
 
   return <div className="record-detail">
-    <div className="detail-summary"><div><span>检查日期</span><strong>{record.sampleDate || '日期未识别'}</strong></div><div><span>医院</span><strong title={record.hospital || '未记录'}>{record.hospital || '未记录'}</strong></div>{bodyRegion && <div><span>检查部位</span><strong>{bodyRegion}</strong></div>}</div>
+    <div className="detail-summary"><div><span>检查日期</span><strong className="tabular-nums">{record.sampleDate || '日期未识别'}</strong></div><div><span>医院</span><strong title={record.hospital || '未记录'}>{record.hospital || '未记录'}</strong></div>{bodyRegion && <div><span>检查部位</span><strong>{bodyRegion}</strong></div>}</div>
     {(!mri || record.indicators.length > 0) && <section>
-      <div className="record-section-heading"><h3>指标明细 <small>{record.indicators.length} 项</small></h3></div>
+      <div className="record-section-heading"><h3>指标明细 <small className="tabular-nums">{record.indicators.length} 项</small></h3></div>
       {record.indicators.length ? <div className="indicator-table-wrap">
-        <table className="indicator-table">
+        <table className="indicator-table tabular-nums">
           <thead><tr><th>指标</th><th>结果</th><th>参考范围</th></tr></thead>
           <tbody>{record.indicators.map((item) => <tr key={item.id} className={`indicator-row ${item.abnormalFlag}`} aria-label={`${item.normalizedName}，${flagLabel(item.abnormalFlag) || '状态未标记'}`} onClick={() => setTrendIndicator(item)}>
             <td title={item.rawName !== item.normalizedName ? `医院原始名称：${item.rawName}` : undefined}>

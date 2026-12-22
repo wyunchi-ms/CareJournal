@@ -279,6 +279,7 @@ export function ReimbursementPage() {
             <button
               type="button"
               className="reimbursement-plan-main"
+              data-coverage={plan.coverage}
               aria-label={selectionMode ? `选择报销计划：${plan.eventTitle}` : `打开报销计划：${plan.eventTitle}，左滑显示操作，长按可选择`}
               onClick={() => {
                 if (selectionMode) toggleExportSelection(plan.id)
@@ -290,7 +291,7 @@ export function ReimbursementPage() {
             >
               <span className="reimbursement-plan-copy">
                 <strong>{plan.eventTitle}</strong>
-                <small>{plan.eventDate} · {plan.hospital || '医院未记录'}</small>
+                <small className="tabular-nums">{plan.eventDate} · {plan.hospital || '医院未记录'}</small>
                 <span className="reimbursement-plan-badges">
                   <span className="coverage-badge" data-coverage={plan.coverage}>{coverageInfo.label}</span>
                   {reimbursementStatus === 'reimbursed' && <span className="reimbursement-status-badge reimbursed">
@@ -299,7 +300,7 @@ export function ReimbursementPage() {
                   </span>}
                 </span>
               </span>
-              <span className="reimbursement-progress" aria-label={`必需材料完成 ${progress.completed}/${progress.total}`}><strong>{progress.completed}/{progress.total}</strong></span>
+              <span className="reimbursement-progress tabular-nums" aria-label={`必需材料完成 ${progress.completed}/${progress.total}`}><strong>{progress.completed}/{progress.total}</strong></span>
               <span className="reimbursement-progress-track"><i style={{ width: `${progress.percent}%` }} /></span>
             </button>
         </SwipeableListItem>
