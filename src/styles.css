@@ -1760,7 +1760,17 @@ legend { margin-bottom: 8px; color: var(--muted); font-size: .78rem; font-weight
 }
 
 .event-chip {
-  border-radius: 6px;
+  border-left: 0;
+  border-radius: 5px;
+  padding: 1.5px 4px;
+  background: color-mix(in srgb, var(--event-color) 15%, var(--surface));
+  color: color-mix(in srgb, var(--event-color) 76%, var(--text));
+  text-align: center;
+}
+
+:root[data-theme="dark"] .event-chip {
+  background: color-mix(in srgb, var(--event-color) 22%, var(--surface));
+  color: color-mix(in srgb, var(--event-color) 78%, var(--text));
 }
 
 .calendar-dot {
@@ -1907,30 +1917,45 @@ legend { margin-bottom: 8px; color: var(--muted); font-size: .78rem; font-weight
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
-.timeline-stage-link {
-  padding: 12px 14px;
-  margin-inline: 0;
+.timeline-stage {
   border-radius: 18px;
   background: var(--surface);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-sm);
-  transition: transform 140ms var(--ease-out), background-color 180ms var(--ease-out), box-shadow 200ms var(--ease-out);
+  transition: box-shadow 200ms var(--ease-out), border-color 180ms var(--ease-out);
 }
 
+.timeline-stage::before {
+  inset-block-start: 27px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--timeline-color, var(--primary)) 18%, var(--canvas));
+}
+
+.timeline-stage summary,
+.timeline-stage-link {
+  padding: 12px 14px;
+  margin-inline: 0;
+  border-radius: 18px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  transition: transform 140ms var(--ease-out), background-color 180ms var(--ease-out);
+}
+
+.timeline-stage summary:active,
 .timeline-stage-link:active {
-  transform: scale(0.98);
+  transform: scale(0.985);
 }
 
+.timeline-stage-copy > small,
 .timeline-stage-link > div > span:first-child {
   font-variant-numeric: tabular-nums;
-  font-weight: 700;
 }
 
-.timeline-year > ol > li::before {
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 14%, var(--canvas));
-}
-
+.timeline-stage[open] > .timeline-events,
 .timeline-stage[open] > ul {
+  margin: 0;
+  padding: 4px 12px 12px;
+  border-top: 1px solid var(--border);
   animation: hc-disclosure-open 200ms var(--ease-out) both;
 }
 
@@ -1986,12 +2011,11 @@ legend { margin-bottom: 8px; color: var(--muted); font-size: .78rem; font-weight
 }
 
 .date-fast-scroller {
-  border-radius: 999px;
-  background: var(--glass-bg);
-  border: 1px solid var(--border);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  box-shadow: var(--shadow-sm);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .date-fast-bubble {
@@ -2094,9 +2118,38 @@ legend { margin-bottom: 8px; color: var(--muted); font-size: .78rem; font-weight
   opacity: 0.85;
 }
 
-.reimbursement-plan-main[data-coverage="basic_medical"] { --coverage-accent: #2f7552; }
-.reimbursement-plan-main[data-coverage="commercial"] { --coverage-accent: #3568a8; }
-.reimbursement-plan-main[data-coverage="both"] { --coverage-accent: #b8563a; }
+.reimbursement-plan-main[data-coverage="public_medical"] { --coverage-accent: #3568a8; }
+.reimbursement-plan-main[data-coverage="commercial"] { --coverage-accent: #7651a8; }
+.reimbursement-plan-main[data-coverage="public_and_commercial"] { --coverage-accent: #087a70; }
+.reimbursement-plan-main[data-coverage="self_pay"] { --coverage-accent: #68616c; }
+.reimbursement-plan-main[data-coverage="international_excluded"] { --coverage-accent: #a23b36; }
+
+/* --- Forms, Segmented Controls & Choice Options --- */
+.segmented.inline-segmented {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-radius: 14px;
+  padding: 3px;
+}
+
+.segmented.inline-segmented button {
+  border-radius: 11px;
+}
+
+.event-form > :is(label, .choice-picker, .history-combobox-field, .inline-choice-field),
+.event-form :is(.body-measurement-grid, .radiotherapy-day-fields) > label {
+  grid-template-columns: min(6.2rem, 35%) minmax(0, 1fr);
+}
+
+.choice-option {
+  border-radius: 16px;
+}
+
+.choice-option.selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 34%, transparent);
+}
 
 .reimbursement-plan-main:active {
   transform: scale(0.985);
@@ -2364,7 +2417,7 @@ legend { margin-bottom: 8px; color: var(--muted); font-size: .78rem; font-weight
     box-shadow: var(--shadow-float);
   }
 
-  .timeline-stage-link:hover,
+  .timeline-stage:hover,
   .settings-direct-row:hover {
     border-color: color-mix(in srgb, var(--primary) 30%, var(--border));
     box-shadow: var(--shadow);
