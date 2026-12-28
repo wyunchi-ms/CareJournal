@@ -1,9 +1,10 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import JSZip from 'jszip'
-import type { AppPreferences, BackupPayload, ChartPin, ChemotherapyTemplate, ExamRecord, LlmProviderId, LlmProviderSettings, MediaAsset, ReimbursementPlan, StoredImage, TreatmentEvent } from '../types'
+import type { AppPreferences, BackupPayload, ChartPin, ChemotherapyTemplate, ExamRecord, LlmProviderId, LlmProviderSettings, MediaAsset, Mri3dModel, ReimbursementPlan, StoredImage, TreatmentEvent } from '../types'
 import { materializeNativeStoredImage } from './imageStorage'
 import { compactRecordMedia, compactReimbursementMedia, reconcileMediaCatalog } from './mediaAssets'
+import { validateMri3dModel } from './mri3dProtocol'
 import { getHarmonyBridge, isHarmonyPlatform } from '../platform/harmonyBridge'
 import { isTauriPlatform, tauriInvoke } from '../platform/tauriBridge'
 
@@ -256,6 +257,7 @@ function assertEntityLimits(payload: BackupPayload) {
     payload.pins,
     payload.reimbursementPlans ?? [],
     payload.assets ?? [],
+    payload.mriModels ?? [],
   ]
   if (checks.some((items) => !Array.isArray(items) || items.length > MAX_ENTITY_COUNT)) throw new BackupValidationError()
 }
@@ -266,6 +268,14 @@ function validatePayload(payload: BackupPayload) {
   if (!Array.isArray(payload.events) || !Array.isArray(payload.records) || !Array.isArray(payload.pins) || !isRecord(payload.preferences)) throw new BackupValidationError()
   if (payload.chemotherapyTemplates !== undefined && !Array.isArray(payload.chemotherapyTemplates)) throw new BackupValidationError()
   if (payload.reimbursementPlans !== undefined && !Array.isArray(payload.reimbursementPlans)) throw new BackupValidationError()
+  if (payload.mriModels !== undefined) {
+    if (!Array.isArray(payload.mriModels)) throw new BackupValidationError('备份 3D 模型清单无效')
+    try {
+      for (const model of payload.mriModels) validateMri3dModel(model)
+    } catch {
+      throw new BackupValidationError('备份 3D 模型清单无效')
+    }
+  }
   if (payload.version === 2 && !Array.isArray(payload.assets)) throw new BackupValidationError('备份素材索引无效')
   for (const asset of payload.assets ?? []) {
     if (asset.dataUrl && asset.dataUrl.length > MAX_ASSET_BYTES * 2) throw new BackupValidationError('备份素材大小无效')
@@ -369,6 +379,7 @@ export function backupPayloadFromAssets(
   preferences: AppPreferences,
   sourceAssets: VerifiedBackupAsset[],
   exportedAt = new Date().toISOString(),
+  mriModels: Mri3dModel[] = [],
 ): ZipBackupWrapper {
   const repairedAssetIds = new Map<string, string>()
   const seenAssets = new Set<string>()
@@ -397,6 +408,7 @@ export function backupPayloadFromAssets(
     version: 2,
     exportedAt,
     assets: payloadAssets,
+    ...(mriModels.length > 0 ? { mriModels } : {}),
     events,
     chemotherapyTemplates,
     records: records.map((record) => compactRecordMedia(remapRecordAssets(record, repairedAssetIds))),
@@ -414,6 +426,7 @@ export async function prepareAndroidBackupZipPayload(
   pins: ChartPin[],
   reimbursementPlans: ReimbursementPlan[],
   preferences: AppPreferences,
+  mriModels: Mri3dModel[] = [],
 ) {
   const catalog = reconcileMediaCatalog(records, [], reimbursementPlans)
   const assets = catalog.assets.map(metadataAssetForAndroid)
@@ -421,6 +434,7 @@ export async function prepareAndroidBackupZipPayload(
     version: 2,
     exportedAt: new Date().toISOString(),
     assets,
+    ...(mriModels.length > 0 ? { mriModels } : {}),
     events,
     chemotherapyTemplates,
     records: catalog.records.map((record) => compactRecordMedia(stripRecordLocalFields(record))),
@@ -438,11 +452,12 @@ export async function exportAndroidBackupZip(
   pins: ChartPin[],
   reimbursementPlans: ReimbursementPlan[],
   preferences: AppPreferences,
+  mriModels: Mri3dModel[] = [],
 ) {
   if (Capacitor.getPlatform() !== 'android') throw new Error('Android 流式备份仅支持 Android')
   return BackupZip.save({
     filename,
-    payload: await prepareAndroidBackupZipPayload(events, chemotherapyTemplates, records, pins, reimbursementPlans, preferences),
+    payload: await prepareAndroidBackupZipPayload(events, chemotherapyTemplates, records, pins, reimbursementPlans, preferences, mriModels),
   })
 }
 
@@ -455,6 +470,7 @@ export async function exportBackup(
   preferences: AppPreferences,
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   _password = '',
+  mriModels: Mri3dModel[] = [],
 ) {
   const { catalog, assets } = await createPortableCatalog(records, reimbursementPlans)
   const zip = new JSZip()
@@ -475,7 +491,7 @@ export async function exportBackup(
     verifiedAssets.push({ sourceId: sourceAsset.id, sourceAsset, id, sha256, size: bytes.byteLength, path })
   }
 
-  const wrapper = backupPayloadFromAssets(events, chemotherapyTemplates, catalog.records, pins, catalog.reimbursementPlans, preferences, verifiedAssets)
+  const wrapper = backupPayloadFromAssets(events, chemotherapyTemplates, catalog.records, pins, catalog.reimbursementPlans, preferences, verifiedAssets, undefined, mriModels)
   const backupJson = JSON.stringify(wrapper)
   if (encoder.encode(backupJson).byteLength > MAX_BACKUP_JSON_BYTES) throw new Error('备份索引过大')
   zip.file('backup.json', backupJson)

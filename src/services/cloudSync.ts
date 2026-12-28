@@ -8,6 +8,7 @@ import type {
   ExamRecord,
   LanSyncSnapshot,
   MediaAsset,
+  Mri3dModel,
   ReimbursementPlan,
   StoredImage,
   SyncTombstone,
@@ -17,6 +18,8 @@ import { newId } from '../types'
 import { materializeStoredImage } from './folderImport'
 import { persistStoredImage } from './imageStorage'
 import { mergeLanSyncSnapshot } from './lanSync'
+import { collectModelAssetRefs } from './mri3dProtocol'
+import { readLocalModelBlob } from './mri3dLocalBlob'
 import { getSecureCloudCredentials } from './secureCloudCredentials'
 import { getBrowserCloudProfile, getBrowserCloudToken, lockBrowserCloud, resumeBrowserCloud } from './browserCloudProfile'
 import { normalizedEndpoint } from './cloudEndpoint'
@@ -134,6 +137,7 @@ const blobDownloadTargetCache = new Map<string, { target: BlobDownloadTarget; ex
 const unsupportedSnapshotEndpoints = new Set<string>()
 const unsupportedBatchDownloadEndpoints = new Set<string>()
 const unsupportedBatchUploadEndpoints = new Set<string>()
+const unsupportedMriModelEndpoints = new Set<string>()
 
 class CloudHttpError extends Error {
   status: number
@@ -144,12 +148,23 @@ class CloudHttpError extends Error {
   }
 }
 
+export class CloudBlobAuthError extends Error {
+  readonly status: number
+
+  constructor(status: number, message = '云端登录状态已失效，请重新登录后查看') {
+    super(message)
+    this.name = 'CloudBlobAuthError'
+    this.status = status
+  }
+}
+
 export function clearCloudSessionCache() {
   nativeTokenCache.clear()
   blobDownloadTargetCache.clear()
   unsupportedSnapshotEndpoints.clear()
   unsupportedBatchDownloadEndpoints.clear()
   unsupportedBatchUploadEndpoints.clear()
+  unsupportedMriModelEndpoints.clear()
 }
 
 function parseExpiry(expiresAt: unknown, fallbackMs: number) {
@@ -540,6 +555,98 @@ function jsonWithoutLocalFileFields(value: unknown): unknown {
   return result
 }
 
+async function uploadRawBytesDirect(
+  endpoint: string,
+  token: string,
+  target: BlobUploadTarget,
+  resolvedUrl: string,
+  mimeType: string,
+  bytes: Uint8Array,
+) {
+  if (bytes.byteLength === 0) throw new Error('不能上传空模型资源')
+  const baseHeaders = sanitizeTransferHeaders(target.headers)
+  const hasContentType = Object.keys(baseHeaders).some((key) => key.toLowerCase() === 'content-type')
+  const method = target.method === 'POST' ? 'POST' : 'PUT'
+  const response = await sendTransferRequest(endpoint, token, resolvedUrl, target.auth, (accessToken) => ({
+    method,
+    headers: {
+      ...(!hasContentType ? { 'content-type': mimeType || 'application/octet-stream' } : {}),
+      ...baseHeaders,
+      ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+    },
+    body: bytes.slice().buffer as ArrayBuffer,
+  }))
+  if (!response.ok) throw new Error(`3D 模型资源上传失败（HTTP ${response.status}），可安全重试`)
+}
+
+async function uploadRawBytesBlocks(
+  endpoint: string,
+  token: string,
+  target: BlobUploadTarget,
+  resolvedUrl: string,
+  mimeType: string,
+  bytes: Uint8Array,
+) {
+  const rawBlockSize = 6 * 1024 * 1024
+  const baseHeaders = sanitizeTransferHeaders(target.headers)
+  const blockIds: string[] = []
+  for (let offset = 0, index = 0; offset < bytes.byteLength; offset += rawBlockSize, index += 1) {
+    const chunk = bytes.subarray(offset, Math.min(bytes.byteLength, offset + rawBlockSize))
+    const blockId = blockIdentifier(index)
+    const blockUrl = new URL(resolvedUrl)
+    blockUrl.searchParams.set('comp', 'block')
+    blockUrl.searchParams.set('blockid', blockId)
+    const response = await sendTransferRequest(endpoint, token, blockUrl.toString(), target.auth, (accessToken) => ({
+      method: 'PUT',
+      headers: {
+        ...baseHeaders,
+        'x-ms-version': '2023-11-03',
+        ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+      },
+      body: chunk.slice().buffer as ArrayBuffer,
+    }))
+    if (!response.ok) throw new Error(`3D 模型资源上传失败（HTTP ${response.status}），可安全重试`)
+    blockIds.push(blockId)
+  }
+  if (blockIds.length === 0) throw new Error('不能上传空模型资源')
+  const list = blockIds.map((id) => `<Latest>${id}</Latest>`).join('')
+  const xml = `<?xml version="1.0" encoding="utf-8"?><BlockList>${list}</BlockList>`
+  const commitUrl = new URL(resolvedUrl)
+  commitUrl.searchParams.set('comp', 'blocklist')
+  const committed = await sendTransferRequest(endpoint, token, commitUrl.toString(), target.auth, (accessToken) => ({
+    method: 'PUT',
+    headers: {
+      ...baseHeaders,
+      'x-ms-version': '2023-11-03',
+      'x-ms-blob-content-type': mimeType || 'application/octet-stream',
+      'content-type': 'application/xml',
+      ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+    },
+    body: xml,
+  }))
+  if (!committed.ok) throw new Error(`无法完成 3D 模型资源上传（HTTP ${committed.status}），可安全重试`)
+}
+
+async function uploadModelBlobsIfLocal(endpoint: string, token: string, model: Mri3dModel) {
+  const refs = collectModelAssetRefs(model)
+  for (const ref of refs) {
+    const local = await readLocalModelBlob(ref.assetId)
+    if (!local) continue
+    const result = await authenticatedJson<BlobUploadTarget & { alreadyExists?: boolean }>(endpoint, token, 'blobs/upload', {
+      method: 'POST',
+      body: JSON.stringify({ assetId: ref.assetId, mimeType: ref.mimeType }),
+    })
+    if (result.alreadyExists || !result.url) continue
+    const resolvedUrl = resolveTransferUrl(endpoint, result.url)
+    const mode = resolveUploadMode(resolvedUrl, result.uploadMode)
+    if (mode === 'azure-block') {
+      await uploadRawBytesBlocks(endpoint, token, result, resolvedUrl, ref.mimeType, local.bytes)
+    } else {
+      await uploadRawBytesDirect(endpoint, token, result, resolvedUrl, ref.mimeType, local.bytes)
+    }
+  }
+}
+
 async function makeOutboxChange(
   endpoint: string,
   token: string,
@@ -562,6 +669,8 @@ async function makeOutboxChange(
       sourceKey: undefined,
       pendingSync: undefined,
     }
+  } else if (!change.deletedAt && change.kind === 'mriModel') {
+    await uploadModelBlobsIfLocal(endpoint, token, change.payload as Mri3dModel)
   }
   const canonical = change.deletedAt ? undefined : jsonWithoutLocalFileFields(payload)
   const body = JSON.stringify({
@@ -623,13 +732,14 @@ async function prefetchUploadBatch(
 }
 
 async function seedInitialOutbox(report: ReportCloudProgress) {
-  const [events, templates, records, pins, plans, assets] = await Promise.all([
+  const [events, templates, records, pins, plans, assets, mriModels] = await Promise.all([
     repository.list<TreatmentEvent>('event'),
     repository.list<ChemotherapyTemplate>('chemotherapyTemplate'),
     repository.list<ExamRecord>('record'),
     repository.list<ChartPin>('pin'),
     repository.list<ReimbursementPlan>('reimbursementPlan'),
     repository.list<MediaAsset>('asset'),
+    repository.list<Mri3dModel>('mriModel'),
   ])
   const collections: Array<[CloudSyncKind, { id: string; updatedAt?: string; createdAt?: string }[]]> = [
     ['event', events],
@@ -638,6 +748,7 @@ async function seedInitialOutbox(report: ReportCloudProgress) {
     ['pin', pins],
     ['reimbursementPlan', plans],
     ['asset', assets],
+    ['mriModel', mriModels],
   ]
   const existing = new Set((await repository.listCloudOutbox()).map((item) => item.id))
   const total = collections.reduce((sum, [, entries]) => sum + entries.length, 0)
@@ -692,7 +803,10 @@ async function pushOutbox(
   let canSkipPull = true
 
   while (true) {
-    const changes = await repository.listCloudOutbox()
+    const allChanges = await repository.listCloudOutbox()
+    const changes = unsupportedMriModelEndpoints.has(endpoint)
+      ? allChanges.filter((change) => change.kind !== 'mriModel')
+      : allChanges
     if (!changes.length) break
     sawPush = true
     const batch = changes.slice(0, PUSH_BATCH_SIZE)
@@ -771,10 +885,19 @@ async function pushOutbox(
       detail: `本批 ${batch.length} 条；已提交 ${sent} / ${queued} 条记录与索引`,
       count: { done: sent, total: queued },
     })
-    const result = await authenticatedJson<SyncBatchResult>(endpoint, token, 'sync', {
-      method: 'POST',
-      body: JSON.stringify({ deviceId, lastCursor: currentCursor, changes: wireChanges }),
-    })
+    let result: SyncBatchResult
+    try {
+      result = await authenticatedJson<SyncBatchResult>(endpoint, token, 'sync', {
+        method: 'POST',
+        body: JSON.stringify({ deviceId, lastCursor: currentCursor, changes: wireChanges }),
+      })
+    } catch (error) {
+      if (error instanceof CloudHttpError && error.status === 400 && batch.some((change) => change.kind === 'mriModel')) {
+        unsupportedMriModelEndpoints.add(endpoint)
+        continue
+      }
+      throw error
+    }
     const committedIds = new Set(result.committed.map(({ opId }) => opId))
     const latestOutbox = new Map((await repository.listCloudOutbox()).map((item) => [item.id, item]))
     for (const [index, change] of batch.entries()) {
@@ -818,6 +941,7 @@ function emptySnapshot(): LanSyncSnapshot {
     pins: [],
     reimbursementPlans: [],
     assets: [],
+    mriModels: [],
     tombstones: [],
   }
 }
@@ -843,6 +967,7 @@ async function applyPointersToLocal(
     pin: new Map<string, ChartPin>(),
     reimbursementPlan: new Map<string, ReimbursementPlan>(),
     asset: new Map<string, MediaAsset>(),
+    mriModel: new Map<string, Mri3dModel>(),
   }
 
   const applyEntity = (change: CloudPointer, payload: unknown) => {
@@ -861,6 +986,7 @@ async function applyPointersToLocal(
           pendingSync: true,
         })
         break
+      case 'mriModel': byKind.mriModel.set(change.id, payload as Mri3dModel); break
     }
   }
 
@@ -921,6 +1047,7 @@ async function applyPointersToLocal(
   snapshot.pins = [...byKind.pin.values()]
   snapshot.reimbursementPlans = [...byKind.reimbursementPlan.values()]
   snapshot.assets = [...byKind.asset.values()]
+  snapshot.mriModels = [...byKind.mriModel.values()]
   snapshot.tombstones = [...tombstones.values()]
 
   onPhase(`合并云端条目（${cursorLabel}）`)
@@ -1354,6 +1481,75 @@ export async function downloadCloudAsset(assetId: string) {
   if (cached && asset) return { ...asset, dataUrl: await blobDataUrl(cached) }
   const response = await fetchCloudAsset(assetId, createCloudAssetSession())
   return persistCloudAsset(assetId, await response.blob())
+}
+
+export async function isCloudSyncConfigured(): Promise<boolean> {
+  if (getBrowserCloudProfile()) return true
+  try {
+    const raw = await getSecureCloudCredentials()
+    if (!raw) return false
+    const creds = JSON.parse(raw) as Partial<CloudCredentials>
+    return Boolean(creds?.endpoint && creds?.username && creds?.password)
+  } catch {
+    return false
+  }
+}
+
+export async function downloadCloudBinaryAsset(assetId: string, signal?: AbortSignal): Promise<Uint8Array> {
+  if (!/^sha256:[a-f0-9]{64}$/.test(assetId)) throw new Error('无效的云端模型资源标识')
+  if (signal?.aborted) throw new DOMException('已取消加载', 'AbortError')
+  let sessionInfo: { endpoint: string; token: string }
+  try {
+    sessionInfo = await createCloudAssetSession()()
+  } catch (error) {
+    if (error instanceof CloudHttpError && (error.status === 401 || error.status === 403)) {
+      throw new CloudBlobAuthError(error.status)
+    }
+    if (error instanceof Error && /登录已失效|重新登录|未登录|401|403/.test(error.message)) {
+      throw new CloudBlobAuthError(401, error.message)
+    }
+    throw error
+  }
+  if (signal?.aborted) throw new DOMException('已取消加载', 'AbortError')
+  const { endpoint, token } = sessionInfo
+  let target = cachedDownloadTarget(endpoint, assetId)
+  if (!target) {
+    try {
+      target = await authenticatedJson<BlobDownloadTarget>(
+        endpoint,
+        token,
+        `blobs/${encodeURIComponent(assetId)}`,
+      )
+      rememberDownloadTarget(endpoint, assetId, target)
+    } catch (error) {
+      if (error instanceof CloudHttpError && (error.status === 401 || error.status === 403)) {
+        throw new CloudBlobAuthError(error.status)
+      }
+      throw error
+    }
+  }
+  if (signal?.aborted) throw new DOMException('已取消加载', 'AbortError')
+  const resolvedUrl = resolveTransferUrl(endpoint, target.url)
+  const baseHeaders = sanitizeTransferHeaders(target.headers)
+  const response = await sendTransferRequest(endpoint, token, resolvedUrl, target.auth, (accessToken) => ({
+    signal,
+    ...(Object.keys(baseHeaders).length > 0 || accessToken
+      ? {
+        headers: {
+          ...baseHeaders,
+          ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+        },
+      }
+      : {}),
+  }))
+  if (response.status === 401 || response.status === 403) {
+    blobDownloadTargetCache.delete(`${endpoint}\n${assetId}`)
+    throw new CloudBlobAuthError(response.status)
+  }
+  if (!response.ok) throw new Error(`下载云端 3D 模型资源失败（HTTP ${response.status}）`)
+  const buffer = await response.arrayBuffer()
+  if (!buffer.byteLength) throw new Error('云端 3D 模型资源为空')
+  return new Uint8Array(buffer)
 }
 
 function dicomBlob(dataUrl: string) {

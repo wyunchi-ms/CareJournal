@@ -4,11 +4,11 @@ import Dexie, { type EntityTable } from 'dexie'
 import { getHarmonyBridge, isHarmonyPlatform, parseHarmonyResult } from '../platform/harmonyBridge'
 import { getBrowserDatabaseName } from '../services/browserCloudProfile'
 
-export type EntityKind = 'event' | 'chemotherapyTemplate' | 'record' | 'pin' | 'preferences' | 'ocrJob' | 'reimbursementPlan' | 'asset' | 'syncTombstone' | 'cloudOutbox' | 'cloudSyncState'
+export type EntityKind = 'event' | 'chemotherapyTemplate' | 'record' | 'pin' | 'preferences' | 'ocrJob' | 'reimbursementPlan' | 'asset' | 'mriModel' | 'syncTombstone' | 'cloudOutbox' | 'cloudSyncState'
 export interface EntityWrite { kind: EntityKind; id: string; payload: unknown }
 
-const syncableKinds = new Set<EntityKind>(['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset'])
-export const cloudSyncKinds = ['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset'] as const
+const syncableKinds = new Set<EntityKind>(['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset', 'mriModel'])
+export const cloudSyncKinds = ['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset', 'mriModel'] as const
 export type CloudSyncKind = typeof cloudSyncKinds[number]
 const datePattern = /^\d{4}-\d{2}-\d{2}$/
 
@@ -41,11 +41,13 @@ interface StoredEntity<T = unknown> {
 class CareJournalDexie extends Dexie {
   entities!: EntityTable<StoredEntity, 'key'>
   dicomFiles!: EntityTable<{ id: string; bytes: ArrayBuffer }, 'id'>
+  modelBlobs!: EntityTable<{ id: string; bytes: ArrayBuffer; mimeType: string; updatedAt: string }, 'id'>
 
   constructor(name: string) {
     super(name)
     this.version(1).stores({ entities: '&key, kind, id, updatedAt' })
     this.version(2).stores({ dicomFiles: '&id' })
+    this.version(3).stores({ modelBlobs: '&id' })
   }
 }
 
@@ -209,6 +211,40 @@ export class LocalRepository {
     const current = await this.get('asset', id)
     if (!current) throw new Error('本地找不到对应的影像记录')
     await this.putStored('asset', id, payload)
+  }
+
+  async getModelBlob(id: string): Promise<{ bytes: ArrayBuffer; mimeType: string; updatedAt: string } | undefined> {
+    if (this.native) return undefined
+    await this.init()
+    const row = await this.webDb.modelBlobs.get(id)
+    return row ? { bytes: row.bytes, mimeType: row.mimeType, updatedAt: row.updatedAt } : undefined
+  }
+
+  async putModelBlob(id: string, bytes: ArrayBuffer, mimeType: string): Promise<void> {
+    if (this.native) return
+    await this.init()
+    await this.webDb.modelBlobs.put({ id, bytes, mimeType, updatedAt: new Date().toISOString() })
+  }
+
+  async deleteModelBlob(id: string): Promise<void> {
+    if (this.native) return
+    await this.init()
+    await this.webDb.modelBlobs.delete(id)
+  }
+
+  async listModelBlobIds(): Promise<string[]> {
+    if (this.native) return []
+    await this.init()
+    return this.webDb.modelBlobs.toCollection().primaryKeys()
+  }
+
+  async pruneModelBlobs(retainedIds: Set<string>): Promise<number> {
+    if (this.native) return 0
+    await this.init()
+    const keys = await this.webDb.modelBlobs.toCollection().primaryKeys()
+    const obsolete = keys.filter((id) => !retainedIds.has(id))
+    if (obsolete.length) await this.webDb.modelBlobs.bulkDelete(obsolete)
+    return obsolete.length
   }
 
   async removePersistedCompletedOcrJobs() {

@@ -256,3 +256,45 @@ test('batch blob endpoints deduplicate existing uploads and sign batch download 
   assert.equal(checkedDownload.urls[`sha256:${existingHex}`].size, 4)
   assert.equal(checkedDownload.urls[`sha256:${existingHex}`].mimeType, 'application/dicom')
 })
+
+test('supports mriModel entity push, pull, snapshot, and binary 3D blob signing', async () => {
+  const store = createMemoryStorage()
+  const sceneHex = 'c'.repeat(64)
+  const modelPayload = {
+    id: 'mri3d-aug-2025',
+    schemaVersion: 1,
+    title: '2025-08 联合 3D 重建',
+    scope: 'combined',
+    linkedRecordIds: ['rec-head', 'rec-spine'],
+    assets: {
+      scene: {
+        assetId: `sha256:${sceneHex}`,
+        sha256: sceneHex,
+        name: 'scene.json.gz',
+        mimeType: 'application/gzip',
+        role: 'scene',
+      },
+    },
+  }
+
+  const pushRes = await pushChangeBatch(store.adapter, 'dev-cli', [
+    { opId: 'op-mri3d-1', kind: 'mriModel', id: 'mri3d-aug-2025', updatedAt: '2025-08-20T10:00:00.000Z', payload: modelPayload },
+  ])
+  assert.equal(pushRes.serverCursor, 1)
+
+  const pulled = await pullJournalChanges(store.adapter, { cursor: 0, limit: 10, compact: true, includePayload: true })
+  assert.equal(pulled.changes.length, 1)
+  assert.equal(pulled.changes[0].kind, 'mriModel')
+  assert.deepEqual(pulled.changes[0].payload.linkedRecordIds, ['rec-head', 'rec-spine'])
+
+  const snap = await pullSnapshotPage(store.adapter, { limit: 10, includePayload: true, includeDeleted: false })
+  assert.equal(snap.items.length, 1)
+  assert.equal(snap.items[0].kind, 'mriModel')
+  assert.equal(snap.items[0].id, 'mri3d-aug-2025')
+
+  const uploadBatch = await prepareBatchUploadUrls(store.adapter, [
+    { assetId: `sha256:${sceneHex}`, mimeType: 'application/gzip' },
+  ])
+  assert.equal(uploadBatch.items[`sha256:${sceneHex}`].exists, false)
+  assert.match(uploadBatch.items[`sha256:${sceneHex}`].url, /write=1/)
+})

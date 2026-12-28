@@ -8,6 +8,7 @@ import type {
   LanSyncPreview,
   LanSyncSnapshot,
   MediaAsset,
+  Mri3dModel,
   ReimbursementPlan,
   StoredImage,
   SyncTombstone,
@@ -24,6 +25,7 @@ export interface MergedLanData {
   pins: ChartPin[]
   reimbursementPlans: ReimbursementPlan[]
   assets: MediaAsset[]
+  mriModels: Mri3dModel[]
   summary: LanSyncMergeSummary
 }
 
@@ -42,7 +44,7 @@ export interface LanCryptoIdentity {
   publicKey: string
 }
 
-const syncedKinds = ['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset'] as const
+const syncedKinds = ['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset', 'mriModel'] as const
 // 1 MiB per chunk — the previous 256 KiB value dates back to when envelopes
 // were encrypted and Base64-inflated 4/3× before crossing the WebView bridge.
 // Now that LAN payloads are plaintext, 1 MiB stays comfortably below the
@@ -60,6 +62,7 @@ const kindFields = {
   pin: 'pins',
   reimbursementPlan: 'reimbursementPlans',
   asset: 'assets',
+  mriModel: 'mriModels',
 } as const satisfies Record<LanSyncEntityKind, keyof LanSyncSnapshot>
 
 /**
@@ -86,6 +89,8 @@ export function kindFilterFromWantedKinds(wanted?: readonly LanSyncEntityKind[])
     pin: wanted.includes('pin'),
     reimbursementPlan: wanted.includes('reimbursementPlan'),
     asset: wanted.includes('asset'),
+    // Older peers that do not know about mriModel will not list it; allow when records are wanted.
+    mriModel: wanted.includes('mriModel') || wanted.includes('record'),
   }
 }
 
@@ -100,6 +105,7 @@ function applyKindFilter(snapshot: LanSyncSnapshot, filter?: LanSyncKindFilter):
     pins: includesKind(filter, 'pin') ? snapshot.pins : [],
     reimbursementPlans: includesKind(filter, 'reimbursementPlan') ? snapshot.reimbursementPlans : [],
     assets: includesKind(filter, 'asset') ? snapshot.assets : [],
+    mriModels: includesKind(filter, 'mriModel') ? (snapshot.mriModels ?? []) : [],
     tombstones: snapshot.tombstones.filter((tombstone) => {
       const kind = tombstone.id.split(':')[0] as LanSyncEntityKind
       // Unknown prefixes fall through untouched so we never silently discard
@@ -303,17 +309,18 @@ function portableAsset(asset: MediaAsset, dataUrl: string): MediaAsset {
 }
 
 async function loadLanCatalog() {
-  const [events, chemotherapyTemplates, records, pins, reimbursementPlans, assets, tombstones] = await Promise.all([
+  const [events, chemotherapyTemplates, records, pins, reimbursementPlans, assets, mriModels, tombstones] = await Promise.all([
     repository.list<TreatmentEvent>('event'),
     repository.list<ChemotherapyTemplate>('chemotherapyTemplate'),
     repository.list<ExamRecord>('record'),
     repository.list<ChartPin>('pin'),
     repository.list<ReimbursementPlan>('reimbursementPlan'),
     repository.list<MediaAsset>('asset'),
+    repository.list<Mri3dModel>('mriModel'),
     repository.list<SyncTombstone>('syncTombstone'),
   ])
   const catalog = reconcileMediaCatalog(records, [], reimbursementPlans, assets, { pruneUnused: true })
-  return { events, chemotherapyTemplates, pins, tombstones, catalog }
+  return { events, chemotherapyTemplates, pins, mriModels, tombstones, catalog }
 }
 
 function metadataAsset(asset: MediaAsset): MediaAsset {
@@ -335,6 +342,7 @@ function snapshotWith(
     pins: source.pins,
     reimbursementPlans: source.catalog.reimbursementPlans.map(compactReimbursementMedia),
     assets,
+    ...(source.mriModels.length > 0 ? { mriModels: source.mriModels } : {}),
     tombstones: source.tombstones,
   }
 }
@@ -376,13 +384,14 @@ export async function createLanPreviewSnapshot(deviceName: string): Promise<LanS
 }
 
 export async function previewLanSyncSnapshot(incoming: LanSyncSnapshot): Promise<LanSyncPreview> {
-  const [events, chemotherapyTemplates, records, pins, reimbursementPlans, assets, localTombstones] = await Promise.all([
+  const [events, chemotherapyTemplates, records, pins, reimbursementPlans, assets, mriModels, localTombstones] = await Promise.all([
     repository.list<TreatmentEvent>('event'),
     repository.list<ChemotherapyTemplate>('chemotherapyTemplate'),
     repository.list<ExamRecord>('record'),
     repository.list<ChartPin>('pin'),
     repository.list<ReimbursementPlan>('reimbursementPlan'),
     repository.list<MediaAsset>('asset'),
+    repository.list<Mri3dModel>('mriModel'),
     repository.list<SyncTombstone>('syncTombstone'),
   ])
   const tombstones = new Map([...localTombstones, ...incoming.tombstones].map((item) => [item.id, item]))
@@ -431,6 +440,9 @@ export async function previewLanSyncSnapshot(incoming: LanSyncSnapshot): Promise
     // Assets are content-immutable. Same id ⇔ same bytes → never "updated".
     // Pending rows are treated as absent so the peer knows to send them.
     assets: countAssetsForPreview(assets, incoming.assets, tombstones),
+    ...(mriModels.length > 0 || (incoming.mriModels?.length ?? 0) > 0
+      ? { mriModels: count('mriModel', mriModels, incoming.mriModels ?? []) }
+      : {}),
   }
 }
 
@@ -611,13 +623,14 @@ export async function mergeLanSyncSnapshot(
 ): Promise<MergedLanData> {
   if (incoming.version !== 1) throw new Error('对方使用了不兼容的局域网同步版本')
   const filtered = applyKindFilter(incoming, options.include)
-  const [events, chemotherapyTemplates, records, pins, reimbursementPlans, assets, localTombstones] = await Promise.all([
+  const [events, chemotherapyTemplates, records, pins, reimbursementPlans, assets, mriModels, localTombstones] = await Promise.all([
     repository.list<TreatmentEvent>('event'),
     repository.list<ChemotherapyTemplate>('chemotherapyTemplate'),
     repository.list<ExamRecord>('record'),
     repository.list<ChartPin>('pin'),
     repository.list<ReimbursementPlan>('reimbursementPlan'),
     repository.list<MediaAsset>('asset'),
+    repository.list<Mri3dModel>('mriModel'),
     repository.list<SyncTombstone>('syncTombstone'),
   ])
   const summary: LanSyncMergeSummary = {
@@ -645,6 +658,7 @@ export async function mergeLanSyncSnapshot(
   const mergedPins = mergeValues('pin', pins, filtered.pins, tombstones, summary)
   const mergedPlans = mergeValues('reimbursementPlan', reimbursementPlans, filtered.reimbursementPlans, tombstones, summary)
   const mergedAssets = await persistAssets(mergeAssetsById(assets, filtered.assets, tombstones, summary))
+  const mergedMriModels = mergeValues('mriModel', mriModels, filtered.mriModels ?? [], tombstones, summary)
   const catalog = reconcileMediaCatalog(mergedRecords, [], mergedPlans, mergedAssets, { pruneUnused: !options.fromCloud })
 
   const replacements: Array<[EntityKind, Array<{ id: string; payload: unknown }>]> = [
@@ -654,6 +668,7 @@ export async function mergeLanSyncSnapshot(
     ['pin', mergedPins.map((payload) => ({ id: payload.id, payload }))],
     ['reimbursementPlan', catalog.reimbursementPlans.map((payload) => ({ id: payload.id, payload: compactReimbursementMedia(payload) }))],
     ['asset', catalog.assets.map((payload) => ({ id: payload.id, payload }))],
+    ['mriModel', mergedMriModels.map((payload) => ({ id: payload.id, payload }))],
     ['syncTombstone', [...tombstones.values()].map((payload) => ({ id: payload.id, payload }))],
   ]
   for (const [kind, entries] of replacements) await repository.replaceKind(kind, entries, { fromCloud: options.fromCloud })
@@ -665,6 +680,7 @@ export async function mergeLanSyncSnapshot(
     pins: mergedPins,
     reimbursementPlans: catalog.reimbursementPlans,
     assets: catalog.assets,
+    mriModels: mergedMriModels,
     summary,
   }
 }
@@ -764,5 +780,5 @@ export async function decryptLanSnapshot(envelope: LanEncryptedEnvelope, identit
 }
 
 export function snapshotEntityCount(snapshot: LanSyncSnapshot) {
-  return syncedKinds.reduce((total, kind) => total + (snapshot[kindFields[kind]] as unknown[]).length, 0)
+  return syncedKinds.reduce((total, kind) => total + ((snapshot[kindFields[kind]] as unknown[] | undefined) ?? []).length, 0)
 }

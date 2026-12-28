@@ -127,12 +127,22 @@ final class PrivateImageStore {
     private static String normalizeMimeType(String mimeType) {
         if (mimeType == null) return "image/jpeg";
         String normalized = mimeType.trim().toLowerCase(Locale.ROOT);
-        if ("application/pdf".equals(normalized)) return normalized;
+        if ("application/pdf".equals(normalized)
+                || "application/dicom".equals(normalized)
+                || "application/json".equals(normalized)
+                || "application/gzip".equals(normalized)
+                || "model/gltf-binary".equals(normalized)
+                || "application/octet-stream".equals(normalized)) return normalized;
         return normalized.startsWith("image/") ? normalized : "image/jpeg";
     }
 
     private static String extensionFor(String mimeType) {
         if ("application/pdf".equals(mimeType)) return ".pdf";
+        if ("application/dicom".equals(mimeType)) return ".dcm";
+        if ("application/json".equals(mimeType)) return ".json";
+        if ("application/gzip".equals(mimeType)) return ".gz";
+        if ("model/gltf-binary".equals(mimeType)) return ".glb";
+        if ("application/octet-stream".equals(mimeType)) return ".bin";
         if ("image/png".equals(mimeType)) return ".png";
         if ("image/webp".equals(mimeType)) return ".webp";
         return ".jpg";

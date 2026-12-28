@@ -4,6 +4,7 @@ import { ChoicePicker } from '../components/ChoicePicker'
 import { CloudSyncPanel } from '../components/CloudSyncPanel'
 import { ConfirmSheet } from '../components/ConfirmSheet'
 import { LanSyncPanel } from '../components/LanSyncPanel'
+import { Mri3dManageCard } from '../components/mri3d/Mri3dManageCard'
 import { SettingsCollapsibleCard } from '../components/SettingsCollapsibleCard'
 import { BackupPasswordRequiredError, downloadBlob, exportAndroidBackupZip, exportBackup, importBackup } from '../services/backup'
 import { createProviderSettings, getLlmProvider, LLM_PROVIDERS } from '../services/llmProviders'
@@ -16,7 +17,7 @@ import { LocaleFields } from '../components/LocaleSetup'
 import { localeText, regionLabel } from '../services/localization'
 
 export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManagedGlobally?: boolean }) {
-  const { preferences, savePreferences, events, chemotherapyTemplates, records, pins, reimbursementPlans, restoreBackup } = useApp()
+  const { preferences, savePreferences, events, chemotherapyTemplates, records, mriModels = [], pins, reimbursementPlans, restoreBackup } = useApp()
   const [form, setForm] = useState(preferences)
   const [llmExpanded, setLlmExpanded] = useState(() => window.location.hash.endsWith('#llm-settings'))
   const [localeExpanded, setLocaleExpanded] = useState(false)
@@ -79,11 +80,11 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
       const pad = (n: number) => n.toString().padStart(2, '0')
       const filename = `carejournal-backup-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.zip`
       if (Capacitor.getPlatform() === 'android') {
-        const result = await exportAndroidBackupZip(filename, events, chemotherapyTemplates, records, pins, reimbursementPlans, form)
+        const result = await exportAndroidBackupZip(filename, events, chemotherapyTemplates, records, pins, reimbursementPlans, form, mriModels)
         if (result.cancelled) return
         setBackupSuccess(`备份已保存至：${result.filename ?? result.path ?? filename}`)
       } else {
-        const blob = await exportBackup(events, chemotherapyTemplates, records, pins, reimbursementPlans, form)
+        const blob = await exportBackup(events, chemotherapyTemplates, records, pins, reimbursementPlans, form, '', mriModels)
         const path = await downloadBlob(blob, filename)
         setBackupSuccess(`备份已保存至：${path}`)
       }
@@ -215,6 +216,7 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
       </SettingsCollapsibleCard>
       <CloudSyncPanel onEnabledChange={(cloudSyncEnabled) => setForm((current) => ({ ...current, cloudSyncEnabled }))} />
       {!lanSyncManagedGlobally && <LanSyncPanel />}
+      <Mri3dManageCard />
       <SettingsCollapsibleCard
         className="backup-entry-card"
         icon={<Archive />}

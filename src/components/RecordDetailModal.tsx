@@ -127,7 +127,7 @@ export function RecordDetail({ record, mriExams, onClose, onRecognized, onOpenRe
   const reportImages = record.images.filter((image) => !isDicomImage(image))
   const mri = isMriRecord(record)
   const bodyRegion = recordDisplayBodyRegion(record)
-  const viewer = dicomImages.length > 0 && <DicomPreview key={record.id} images={dicomImages}
+  const viewer = dicomImages.length > 0 && <DicomPreview key={record.id} images={dicomImages} recordId={record.id}
     archive={mri ? { initialId: record.id, exams: mriExams } : undefined} />
   const reportFiles = reportImages.length > 0 && <div className="image-gallery">{reportImages.map((image) => {
     const source = storedImageSource(image)

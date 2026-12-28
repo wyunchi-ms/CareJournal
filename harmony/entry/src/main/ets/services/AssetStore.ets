@@ -25,6 +25,10 @@ export class AssetStore {
   private extension(mimeType: string): string {
     if (mimeType === 'application/pdf') return 'pdf';
     if (mimeType === 'application/dicom') return 'dcm';
+    if (mimeType === 'application/json') return 'json';
+    if (mimeType === 'application/gzip') return 'gz';
+    if (mimeType === 'model/gltf-binary') return 'glb';
+    if (mimeType === 'application/octet-stream') return 'bin';
     if (mimeType === 'image/png') return 'png';
     if (mimeType === 'image/webp') return 'webp';
     if (mimeType === 'image/heic' || mimeType === 'image/heif') return 'heic';
@@ -83,6 +87,10 @@ export class AssetStore {
   private mimeType(path: string): string {
     if (path.endsWith('.pdf')) return 'application/pdf';
     if (path.endsWith('.dcm')) return 'application/dicom';
+    if (path.endsWith('.json')) return 'application/json';
+    if (path.endsWith('.gz')) return 'application/gzip';
+    if (path.endsWith('.glb')) return 'model/gltf-binary';
+    if (path.endsWith('.bin')) return 'application/octet-stream';
     if (path.endsWith('.png')) return 'image/png';
     if (path.endsWith('.webp')) return 'image/webp';
     if (path.endsWith('.heic')) return 'image/heic';

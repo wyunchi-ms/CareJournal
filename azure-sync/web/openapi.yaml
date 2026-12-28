@@ -795,6 +795,7 @@ components:
         - pin
         - reimbursementPlan
         - asset
+        - mriModel
       description: |
         CareJournal 同步实体类别：
         - `event`：治疗日历事件（用药、化疗、复诊等）
@@ -803,6 +804,7 @@ components:
         - `pin`：图表指标置顶配置
         - `reimbursementPlan`：报销计划/清单
         - `asset`：附件元数据（同步时 `dataUrl` 置空，原始二进制通过 `/blobs/*` 存储）
+        - `mriModel`：核磁 3D 模型与切片联动元数据（支持多条同轮检查记录共享，原始场景/切片/GLB 二进制通过 `/blobs/*` 按需读取）
 
     TransferAuthMode:
       type: string
@@ -853,6 +855,9 @@ components:
         transferDescriptor:
           type: boolean
           description: 支持显式返回存储无关传输描述符（`uploadMode`/`method`/`headers`/`auth`）。
+        mriModels:
+          type: boolean
+          description: 支持同步 `mriModel` 核磁 3D 模型实体与二进制模型资产按需下载。
 
     HealthResponse:
       type: object

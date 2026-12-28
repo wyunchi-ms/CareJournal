@@ -410,6 +410,7 @@ describe('LAN sync transport', () => {
       pin: false,
       reimbursementPlan: false,
       asset: false,
+      mriModel: false,
     })
     expect(kindFilterFromWantedKinds(['event', 'asset'])).toEqual({
       event: true,
@@ -418,6 +419,7 @@ describe('LAN sync transport', () => {
       pin: false,
       reimbursementPlan: false,
       asset: true,
+      mriModel: false,
     })
   })
 

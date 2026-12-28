@@ -40,7 +40,14 @@ const PULL_REFRESH_THRESHOLD = 52
 const PULL_REFRESH_MAX = 84
 
 export function RecordsPage() {
-  const { records, deleteRecord, cloudSyncAvailable, cloudSync, syncCloudNow, clearCloudSyncError } = useApp()
+  const { records, mriModels = [], deleteRecord, cloudSyncAvailable, cloudSync, syncCloudNow, clearCloudSyncError } = useApp()
+  const modelRecordIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const model of mriModels) {
+      for (const id of model.linkedRecordIds) ids.add(id)
+    }
+    return ids
+  }, [mriModels])
   const browser = Boolean(getBrowserCloudProfile())
   const wide = useSyncExternalStore(subscribeWideRecords, isWideBrowserRecords, () => false)
   const location = useLocation()
@@ -395,7 +402,7 @@ export function RecordsPage() {
                 <button className="record-row" aria-pressed={wide ? selected?.id === record.id : undefined} onClick={() => {
                   if (listEditMode) setSelectedRecordIds((current) => current.includes(record.id) ? current.filter((id) => id !== record.id) : [...current, record.id])
                   else openRecordDetail(record)
-                }}><RecordSummaryContent record={record} /></button>
+                }}><RecordSummaryContent record={record} has3dModel={modelRecordIds.has(record.id) && record.images.some(isDicomImage)} /></button>
               </SwipeableListItem>
             })}
           </div>

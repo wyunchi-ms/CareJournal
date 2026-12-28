@@ -354,3 +354,66 @@ test('supports storage-agnostic blob streaming upload/download, SHA-256 check, R
     await bearerSrv.close(true)
   }
 })
+
+test('advertises mriModels capability and syncs mriModel metadata + gzip/glb binary assets', async () => {
+  const srv = await startTestServer({ BLOB_URL_MODE: 'relative', BLOB_AUTH_MODE: 'signed' })
+  try {
+    const health = await (await fetch(`${srv.baseUrl}/api/v1/health`)).json()
+    assert.equal(health.capabilities.mriModels, true)
+
+    const { token } = await login(srv.baseUrl)
+    const authHeaders = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+
+    const gzipBytes = Buffer.from('synthetic-gzip-scene-payload')
+    const sha256 = createHash('sha256').update(gzipBytes).digest('hex')
+    const assetId = `sha256:${sha256}`
+
+    const prep = await (await fetch(`${srv.baseUrl}/api/v1/blobs/upload`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ assetId, mimeType: 'application/gzip' }),
+    })).json()
+    assert.equal(prep.alreadyExists, false)
+    const putRes = await fetch(new URL(prep.url, srv.baseUrl), {
+      method: 'PUT',
+      headers: { 'content-type': 'application/gzip' },
+      body: gzipBytes,
+    })
+    assert.equal(putRes.status, 201)
+
+    const pushRes = await fetch(`${srv.baseUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        deviceId: 'dev-publish-cli',
+        lastCursor: 0,
+        changes: [{
+          opId: 'op-mri3d-pub-1',
+          kind: 'mriModel',
+          id: 'mri3d-2025-08',
+          updatedAt: '2025-08-20T12:00:00.000Z',
+          payload: {
+            id: 'mri3d-2025-08',
+            schemaVersion: 1,
+            title: '2025-08 联合 3D 重建',
+            scope: 'combined',
+            linkedRecordIds: ['rec-head', 'rec-spine'],
+            assets: {
+              scene: { assetId, sha256, name: 'scene.json.gz', mimeType: 'application/gzip', role: 'scene' },
+            },
+          },
+        }],
+      }),
+    })
+    assert.equal(pushRes.status, 200)
+
+    const snap = await (await fetch(`${srv.baseUrl}/api/v1/sync/snapshot?limit=50&includePayload=true`, {
+      headers: { authorization: `Bearer ${token}` },
+    })).json()
+    const item = snap.items.find((entry) => entry.kind === 'mriModel' && entry.id === 'mri3d-2025-08')
+    assert.ok(item)
+    assert.deepEqual(item.payload.linkedRecordIds, ['rec-head', 'rec-spine'])
+  } finally {
+    await srv.close(true)
+  }
+})

@@ -6,13 +6,13 @@ import { DatabaseSync } from 'node:sqlite'
 import type { Readable } from 'node:stream'
 import { matchesKeyword, projectRecord, reverseDate, type RecordIndexRow, type RecordQuery, type RecordSummary } from './recordQuery.js'
 
-export const SYNC_KINDS = new Set(['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset'])
+export const SYNC_KINDS = new Set(['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset', 'mriModel'])
 export const KEY_PATTERN = /^[a-zA-Z0-9:_-]{1,220}$/
 export const SHA256_PATTERN = /^[a-f0-9]{64}$/
 export const ASSET_ID_PATTERN = /^sha256:([a-f0-9]{64})$/
 export const MIME_TYPE_PATTERN = /^[a-zA-Z0-9.+-]{1,127}\/[a-zA-Z0-9.+-]{1,127}$/
 export const SNAPSHOT_CURSOR_PATTERN = /^entity:[a-f0-9]{64}$/
-export const ENTITY_BLOB_PATTERN = /^entities\/(event|chemotherapyTemplate|record|pin|reimbursementPlan|asset)\/([a-f0-9]{64})\/([a-f0-9]{64})\.json$/
+export const ENTITY_BLOB_PATTERN = /^entities\/(event|chemotherapyTemplate|record|pin|reimbursementPlan|asset|mriModel)\/([a-f0-9]{64})\/([a-f0-9]{64})\.json$/
 
 export const INLINE_PAYLOAD_MAX_BYTES = 64 * 1024
 export const INLINE_BATCH_MAX_BYTES = 1536 * 1024
@@ -30,6 +30,7 @@ export const SERVER_CAPABILITIES = {
   blobDedup: true,
   pushServerCursor: true,
   transferDescriptor: true,
+  mriModels: true,
 } as const
 
 export type TransferAuthMode = 'none' | 'bearer'

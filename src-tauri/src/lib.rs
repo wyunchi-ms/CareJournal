@@ -260,6 +260,11 @@ fn mime_extension(mime: &str) -> Result<&'static str, String> {
         "image/heic" => Ok("heic"),
         "image/heif" => Ok("heif"),
         "application/pdf" => Ok("pdf"),
+        "application/dicom" => Ok("dcm"),
+        "application/json" => Ok("json"),
+        "application/gzip" => Ok("gz"),
+        "model/gltf-binary" => Ok("glb"),
+        "application/octet-stream" => Ok("bin"),
         _ => Err("不支持的素材类型".into()),
     }
 }

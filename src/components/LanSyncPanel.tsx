@@ -39,6 +39,7 @@ const previewKinds: Array<[keyof LanSyncPreview, LanSyncEntityKind, string]> = [
   ['pins', 'pin', '图表'],
   ['reimbursementPlans', 'reimbursementPlan', '报销'],
   ['assets', 'asset', '素材'],
+  ['mriModels', 'mriModel', '3D 模型'],
 ]
 
 type KindSelection = Record<LanSyncEntityKind, boolean>
@@ -58,6 +59,7 @@ function fullKindSelection(): KindSelection {
     pin: true,
     reimbursementPlan: true,
     asset: true,
+    mriModel: true,
   }
 }
 
@@ -84,12 +86,13 @@ function PreviewSummary({
 }) {
   const rows = previewKinds.filter(([previewKey]) => {
     const item = preview[previewKey]
-    return item.added || item.updated || item.deleted
+    return Boolean(item && (item.added || item.updated || item.deleted))
   })
   return <section className="lan-preview-device">
     <h3>{title}</h3>
     {rows.length ? <ul>{rows.map(([previewKey, kind, label]) => {
       const item = preview[previewKey]
+      if (!item) return null
       const checked = selection[kind]
       return <li key={kind} className={checked ? undefined : 'lan-preview-skipped'}>
         <label>
@@ -142,7 +145,7 @@ function changesText(summary: Awaited<ReturnType<ReturnType<typeof useApp>['merg
 function hasPreviewChange(preview: LanSyncPreview) {
   return previewKinds.some(([kind]) => {
     const item = preview[kind]
-    return item.added > 0 || item.updated > 0 || item.deleted > 0
+    return Boolean(item && (item.added > 0 || item.updated > 0 || item.deleted > 0))
   })
 }
 

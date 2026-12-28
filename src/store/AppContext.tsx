@@ -15,7 +15,8 @@ import { keepHospitalReimbursementMaterials } from '../services/reimbursement'
 import { createLanSyncSnapshot, mergeLanSyncSnapshot, previewLanSyncSnapshot, type LanSyncKindFilter } from '../services/lanSync'
 import { canResumeBrowserCloud, getBrowserCloudProfile, getBrowserCloudToken } from '../services/browserCloudProfile'
 import { synchronizeCloud, type CloudSyncProgress } from '../services/cloudSync'
-import type { AppPreferences, BackupPayload, ChartPin, ChemotherapyTemplate, DynamicVocabulary, ExamRecord, LanSyncMergeSummary, LanSyncPreview, LanSyncSnapshot, MediaAsset, OcrQueueItem, ReimbursementPlan, StoredImage, TreatmentEvent } from '../types'
+import { gcLocalModelBlobs } from '../services/mri3dLocalBlob'
+import type { AppPreferences, BackupPayload, ChartPin, ChemotherapyTemplate, DynamicVocabulary, ExamRecord, LanSyncMergeSummary, LanSyncPreview, LanSyncSnapshot, MediaAsset, Mri3dModel, OcrQueueItem, ReimbursementPlan, StoredImage, TreatmentEvent } from '../types'
 import { DEFAULT_PREFERENCES, newId } from '../types'
 
 export type CloudSyncResult = Awaited<ReturnType<typeof synchronizeCloud>>
@@ -59,6 +60,7 @@ interface AppState {
   events: TreatmentEvent[]
   chemotherapyTemplates: ChemotherapyTemplate[]
   records: ExamRecord[]
+  mriModels: Mri3dModel[]
   reimbursementPlans: ReimbursementPlan[]
   pins: ChartPin[]
   ocrJobs: OcrQueueItem[]
@@ -78,6 +80,9 @@ interface AppState {
   saveImportedRecords: (records: ExamRecord[], events: TreatmentEvent[]) => Promise<{ added: number; merged: number }>
   rerecognizeRecord: (id: string) => Promise<ExamRecord>
   deleteRecord: (id: string) => Promise<void>
+  saveMriModel: (model: Mri3dModel) => Promise<void>
+  deleteMriModel: (id: string) => Promise<void>
+  unlinkMriModelFromRecord: (modelId: string, recordId: string) => Promise<void>
   saveReimbursementPlan: (plan: ReimbursementPlan) => Promise<void>
   deleteReimbursementPlan: (id: string) => Promise<void>
   savePin: (pin: ChartPin) => Promise<void>
@@ -123,6 +128,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [events, setEvents] = useState<TreatmentEvent[]>([])
   const [chemotherapyTemplates, setChemotherapyTemplates] = useState<ChemotherapyTemplate[]>([])
   const [records, setRecords] = useState<ExamRecord[]>([])
+  const [mriModels, setMriModels] = useState<Mri3dModel[]>([])
   const [reimbursementPlans, setReimbursementPlans] = useState<ReimbursementPlan[]>([])
   const [pins, setPins] = useState<ChartPin[]>([])
   const [ocrJobs, setOcrJobs] = useState<OcrQueueItem[]>([])
@@ -134,6 +140,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     lastResult: null,
   })
   const recordsRef = useRef<ExamRecord[]>([])
+  const mriModelsRef = useRef<Mri3dModel[]>([])
   const reimbursementPlansRef = useRef<ReimbursementPlan[]>([])
   const pinsRef = useRef<ChartPin[]>([])
   const ocrJobsRef = useRef<OcrQueueItem[]>([])
@@ -155,7 +162,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       setStartupMessage('正在读取本地病程记录…')
       await repository.removePersistedCompletedOcrJobs()
-      const [loadedEvents, loadedTemplates, loadedRecords, loadedPins, loadedPreferences, loadedOcrJobs, loadedReimbursementPlans, loadedAssets] = await Promise.all([
+      const [loadedEvents, loadedTemplates, loadedRecords, loadedPins, loadedPreferences, loadedOcrJobs, loadedReimbursementPlans, loadedAssets, loadedMriModels] = await Promise.all([
         repository.list<TreatmentEvent>('event'),
         repository.list<ChemotherapyTemplate>('chemotherapyTemplate'),
         repository.list<ExamRecord>('record'),
@@ -164,6 +171,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         repository.list<OcrQueueItem>('ocrJob'),
         repository.list<ReimbursementPlan>('reimbursementPlan'),
         repository.list<MediaAsset>('asset'),
+        repository.list<Mri3dModel>('mriModel'),
       ])
       if (!active) return
       setStorageError(null)
@@ -232,6 +240,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const sortedRecords = byDateDescending(catalog.records)
       recordsRef.current = sortedRecords
       setRecords(sortedRecords)
+      const sortedMriModels = byDateDescending(loadedMriModels)
+      mriModelsRef.current = sortedMriModels
+      setMriModels(sortedMriModels)
       ocrJobsRef.current = catalog.jobs
       setOcrJobs(catalog.jobs)
       const sortedReimbursementPlans = byDateDescending(catalog.reimbursementPlans)
@@ -247,6 +258,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => { recordsRef.current = records }, [records])
+  useEffect(() => { mriModelsRef.current = mriModels }, [mriModels])
   useEffect(() => { reimbursementPlansRef.current = reimbursementPlans }, [reimbursementPlans])
   useEffect(() => { pinsRef.current = pins }, [pins])
 
@@ -441,6 +453,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return updated
   }, [preferences.llm, preferences.localPrivacyOcrEnabled, preferences.locale, saveRecord, vocabulary])
 
+  const saveMriModel = useCallback(async (model: Mri3dModel) => {
+    const normalized: Mri3dModel = {
+      ...model,
+      linkedRecordIds: [...new Set(model.linkedRecordIds.filter(Boolean))],
+      updatedAt: new Date().toISOString(),
+    }
+    await repository.put('mriModel', normalized.id, normalized)
+    const nextModels = byDateDescending([
+      ...mriModelsRef.current.filter((item) => item.id !== normalized.id),
+      normalized,
+    ])
+    mriModelsRef.current = nextModels
+    setMriModels(nextModels)
+  }, [])
+
+  const deleteMriModel = useCallback(async (id: string) => {
+    await repository.remove('mriModel', id)
+    const nextModels = mriModelsRef.current.filter((item) => item.id !== id)
+    mriModelsRef.current = nextModels
+    setMriModels(nextModels)
+    void gcLocalModelBlobs(nextModels).catch(console.warn)
+  }, [])
+
+  const unlinkMriModelFromRecord = useCallback(async (modelId: string, recordId: string) => {
+    const existing = mriModelsRef.current.find((item) => item.id === modelId)
+    if (!existing) return
+    const remainingIds = existing.linkedRecordIds.filter((id) => id !== recordId)
+    if (remainingIds.length === existing.linkedRecordIds.length) return
+    await saveMriModel({ ...existing, linkedRecordIds: remainingIds })
+  }, [saveMriModel])
+
   const deleteRecord = useCallback(async (id: string) => {
     const record = records.find((item) => item.id === id)
     await repository.remove('record', id)
@@ -451,6 +494,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
     recordsRef.current = nextRecords
     setRecords(nextRecords)
     setEvents((current) => current.filter((item) => !record?.linkedEventIds.includes(item.id)))
+    // Preserve shared 3D models for sibling records (e.g. head deleted while spine still references the model).
+    const affectedModels = mriModelsRef.current.filter((model) => model.linkedRecordIds.includes(id))
+    if (affectedModels.length > 0) {
+      const updatedMap = new Map<string, Mri3dModel>()
+      const now = new Date().toISOString()
+      for (const model of affectedModels) {
+        const updated: Mri3dModel = {
+          ...model,
+          linkedRecordIds: model.linkedRecordIds.filter((linkedId) => linkedId !== id),
+          updatedAt: now,
+        }
+        await repository.put('mriModel', updated.id, updated)
+        updatedMap.set(updated.id, updated)
+      }
+      const nextModels = byDateDescending(mriModelsRef.current.map((model) => updatedMap.get(model.id) ?? model))
+      mriModelsRef.current = nextModels
+      setMriModels(nextModels)
+    }
     void garbageCollectNativeImages(nextRecords, ocrJobsRef.current, reimbursementPlansRef.current).catch(console.warn)
   }, [records])
 
@@ -639,6 +700,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await repository.replaceKind('event', payload.events.map((item) => ({ id: item.id, payload: item })))
     await repository.replaceKind('chemotherapyTemplate', (payload.chemotherapyTemplates ?? []).map((item) => ({ id: item.id, payload: item })))
     await repository.replaceKind('record', catalog.records.map((item) => ({ id: item.id, payload: compactRecordMedia(item) })))
+    await repository.replaceKind('mriModel', (payload.mriModels ?? []).map((item) => ({ id: item.id, payload: item })))
     await repository.replaceKind('pin', payload.pins.map((item) => ({ id: item.id, payload: item })))
     await repository.replaceKind('reimbursementPlan', catalog.reimbursementPlans.map((item) => ({ id: item.id, payload: compactReimbursementMedia(item) })))
     await repository.replaceKind('ocrJob', [])
@@ -658,6 +720,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const sortedRecords = byDateDescending(catalog.records)
     recordsRef.current = sortedRecords
     setRecords(sortedRecords)
+    const sortedMriModels = byDateDescending(payload.mriModels ?? [])
+    mriModelsRef.current = sortedMriModels
+    setMriModels(sortedMriModels)
     const restoredPins = sortChartPins(payload.pins)
     pinsRef.current = restoredPins
     setPins(restoredPins)
@@ -708,6 +773,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const nextRecords = byDateDescending(merged.records)
     recordsRef.current = nextRecords
     setRecords(nextRecords)
+    const nextModels = byDateDescending(merged.mriModels)
+    mriModelsRef.current = nextModels
+    setMriModels(nextModels)
     const nextPins = sortChartPins(merged.pins)
     pinsRef.current = nextPins
     setPins(nextPins)
@@ -919,6 +987,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     events,
     chemotherapyTemplates,
     records,
+    mriModels,
     reimbursementPlans,
     pins,
     ocrJobs,
@@ -938,6 +1007,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     saveImportedRecords,
     rerecognizeRecord,
     deleteRecord,
+    saveMriModel,
+    deleteMriModel,
+    unlinkMriModelFromRecord,
     saveReimbursementPlan,
     deleteReimbursementPlan,
     savePin,
@@ -957,7 +1029,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     cloudSync,
     syncCloudNow,
     clearCloudSyncError,
-  }), [ready, startupMessage, storageError, events, chemotherapyTemplates, records, reimbursementPlans, pins, ocrJobs, ocrQueueStats, preferences, vocabulary, saveEvent, saveEvents, deleteEvent, saveChemotherapyTemplate, reorderChemotherapyTemplates, deleteChemotherapyTemplate, saveRecord, organizeIndicators, getIndicatorInventory, reviewMerges, saveImportedRecords, rerecognizeRecord, deleteRecord, saveReimbursementPlan, deleteReimbursementPlan, savePin, reorderPins, deletePin, savePreferences, restoreBackup, deduplicateImagesGlobally, mergeLanSnapshot, storeLanAsset, finalizeLanAssets, enqueueOcrImage, retryOcrJob, retryAllFailedOcrJobs, removeOcrJob, clearCompletedOcrJobs, cloudSyncAvailable, cloudSync, syncCloudNow, clearCloudSyncError])
+  }), [ready, startupMessage, storageError, events, chemotherapyTemplates, records, mriModels, reimbursementPlans, pins, ocrJobs, ocrQueueStats, preferences, vocabulary, saveEvent, saveEvents, deleteEvent, saveChemotherapyTemplate, reorderChemotherapyTemplates, deleteChemotherapyTemplate, saveRecord, organizeIndicators, getIndicatorInventory, reviewMerges, saveImportedRecords, rerecognizeRecord, deleteRecord, saveMriModel, deleteMriModel, unlinkMriModelFromRecord, saveReimbursementPlan, deleteReimbursementPlan, savePin, reorderPins, deletePin, savePreferences, restoreBackup, deduplicateImagesGlobally, mergeLanSnapshot, storeLanAsset, finalizeLanAssets, enqueueOcrImage, retryOcrJob, retryAllFailedOcrJobs, removeOcrJob, clearCompletedOcrJobs, cloudSyncAvailable, cloudSync, syncCloudNow, clearCloudSyncError])
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>
 }
@@ -968,4 +1040,10 @@ export function useApp() {
   const value = useContext(AppContext)
   if (!value) throw new Error('useApp 必须在 AppProvider 中使用')
   return value
+}
+
+// Optional variant for standalone preview components (e.g. OHIF viewer in isolated tests).
+// eslint-disable-next-line react-refresh/only-export-components
+export function useOptionalApp() {
+  return useContext(AppContext)
 }

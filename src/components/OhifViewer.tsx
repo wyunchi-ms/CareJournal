@@ -1,11 +1,23 @@
-import { X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Box, X } from 'lucide-react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { isHarmonyPlatform } from '../platform/harmonyBridge'
 import { DICOM_READ_CONCURRENCY } from '../services/cloudSync'
 import { createDicomReader } from '../services/dicomSource'
-import type { StoredImage } from '../types'
+import { useApp } from '../store/AppContext'
+import type { Mri3dModel, StoredImage } from '../types'
 import { isTopModal, registerModal, unregisterModal } from './modalStack'
+import './mri3d/mri3d.css'
+
+const Mri3dViewerModal = lazy(() => import('./mri3d/Mri3dViewerModal'))
+
+function useSafeApp() {
+  try {
+    return useApp()
+  } catch {
+    return null
+  }
+}
 
 export interface OhifExam {
   id: string
@@ -15,17 +27,40 @@ export interface OhifExam {
   images: StoredImage[]
 }
 
-export function OhifViewer({ images, archive, onClose }: {
+export function OhifViewer({ images, archive, recordId, onClose }: {
   images: StoredImage[]
   archive?: { initialId: string; exams: OhifExam[] }
+  recordId?: string
   onClose: () => void
 }) {
+  const app = useSafeApp()
   const [modalId] = useState(() => Symbol('ohif-viewer'))
-  const [examId, setExamId] = useState(archive?.initialId)
+  const [examId, setExamId] = useState(archive?.initialId ?? recordId)
+  const [active3dModel, setActive3dModel] = useState<Mri3dModel | null>(null)
   const exam = archive?.exams.find((item) => item.id === examId)
   const catalog = useMemo(() => archive?.exams.map(({ id, date, title, bodyRegion }) => ({
     id, date, title, bodyRegion,
   })), [archive])
+
+  const linkedModels = useMemo(() => {
+    if (!app || !examId) return []
+    return (app.mriModels ?? []).filter((model) => model.linkedRecordIds.includes(examId))
+  }, [app, examId])
+
+  const currentRecord = useMemo(
+    () => (app && examId ? (app.records ?? []).find((r) => r.id === examId) : undefined),
+    [app, examId],
+  )
+
+  const siblingRecords = useMemo(() => {
+    if (!app || !active3dModel) return []
+    const recs = app.records ?? []
+    const catalogIds = catalog ? new Set(catalog.map((item) => item.id)) : null
+    return active3dModel.linkedRecordIds
+      .filter((id) => !catalogIds || catalogIds.has(id))
+      .map((id) => recs.find((r) => r.id === id))
+      .filter((r): r is NonNullable<typeof r> => Boolean(r))
+  }, [active3dModel, app, catalog])
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow
@@ -42,19 +77,50 @@ export function OhifViewer({ images, archive, onClose }: {
     }
   }, [modalId, onClose])
 
+  const modelTrigger = linkedModels.length > 0 ? (
+    <button
+      type="button"
+      className="ohif-mri3d-trigger"
+      onClick={() => setActive3dModel(linkedModels[0])}
+      title={`打开关联的 3D 核磁模型：${linkedModels[0].title}`}
+    >
+      <Box aria-hidden="true" />
+      <span>3D 模型</span>
+    </button>
+  ) : null
+
   return createPortal(<div className="pdf-preview-backdrop ohif-preview" role="dialog" aria-modal="true" aria-label="OHIF 影像阅片">
     <OhifStudy key={exam?.id} images={exam?.images ?? images} examId={exam?.id}
-      catalog={catalog} onSelectExam={setExamId} modalId={modalId} onClose={onClose} />
+      catalog={catalog} onSelectExam={setExamId} modalId={modalId} onClose={onClose}
+      modelTrigger={modelTrigger} />
+    {active3dModel && (
+      <Suspense fallback={null}>
+        <Mri3dViewerModal
+          model={active3dModel}
+          currentRecord={currentRecord}
+          siblingRecords={siblingRecords}
+          darkMode={app?.preferences.darkMode}
+          onClose={() => setActive3dModel(null)}
+          onOpenRecord={(rec) => {
+            setActive3dModel(null)
+            if (catalog?.some((item) => item.id === rec.id)) {
+              setExamId(rec.id)
+            }
+          }}
+        />
+      </Suspense>
+    )}
   </div>, document.body)
 }
 
-function OhifStudy({ images, examId, catalog, onSelectExam, modalId, onClose }: {
+function OhifStudy({ images, examId, catalog, onSelectExam, modalId, onClose, modelTrigger }: {
   images: StoredImage[]
   examId?: string
   catalog?: Omit<OhifExam, 'images'>[]
   onSelectExam: (id: string) => void
   modalId: symbol
   onClose: () => void
+  modelTrigger?: ReactNode
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
   const [error, setError] = useState('')
@@ -142,15 +208,18 @@ function OhifStudy({ images, examId, catalog, onSelectExam, modalId, onClose }: 
   }, [catalog, examId, images, modalId, nativeOrigin, onClose, onSelectExam, origin])
 
   return <div className="ohif-preview-stage" aria-busy={!connected && !error}>
-      <iframe ref={frame} src={href} title="OHIF DICOM 阅片器" sandbox="allow-scripts allow-same-origin" referrerPolicy="no-referrer" />
-      {(!opened || error) && <button type="button" className="icon-button ohif-preview-close" autoFocus onClick={onClose}
-        aria-label="关闭 DICOM 阅片" title="关闭"><X aria-hidden="true" /></button>}
-      {(!connected || error) && <div className="ohif-preview-overlay">
-        <div className="ohif-preview-feedback">
-          {error ? <span className="pdf-preview-status error" role="alert">{error}</span>
-            : <span className="pdf-preview-status" role="status"><span className="spinner" />正在启动 OHIF…</span>}
-        </div>
-      </div>}
+      <div className="ohif-viewport-frame">
+        <iframe ref={frame} src={href} title="OHIF DICOM 阅片器" sandbox="allow-scripts allow-same-origin" referrerPolicy="no-referrer" />
+        {(!opened || error) && <button type="button" className="icon-button ohif-preview-close" autoFocus onClick={onClose}
+          aria-label="关闭 DICOM 阅片" title="关闭"><X aria-hidden="true" /></button>}
+        {(!connected || error) && <div className="ohif-preview-overlay">
+          <div className="ohif-preview-feedback">
+            {error ? <span className="pdf-preview-status error" role="alert">{error}</span>
+              : <span className="pdf-preview-status" role="status"><span className="spinner" />正在启动 OHIF…</span>}
+          </div>
+        </div>}
+        {modelTrigger}
+      </div>
       {connected && !error && (!opened || progress.loading > 0 || progress.queued > 0 || progress.failed > 0)
         && <div className="ohif-stream-status" role="status">
           <span>已加载 {progress.loaded} / {images.length}</span>

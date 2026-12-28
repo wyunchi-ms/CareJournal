@@ -67,7 +67,15 @@ enum PrivateImageStore {
             throw StoreError.invalidBase64Format
         }
         let mimeType = mimeTypeFromHeader(header, fallback: declaredMimeType)
-        guard mimeType == "application/pdf" || mimeType.hasPrefix("image/") else {
+        let allowedNonImages: Set<String> = [
+            "application/pdf",
+            "application/dicom",
+            "application/json",
+            "application/gzip",
+            "model/gltf-binary",
+            "application/octet-stream",
+        ]
+        guard allowedNonImages.contains(mimeType) || mimeType.hasPrefix("image/") else {
             throw StoreError.unsupportedMimeType
         }
         let base64Part = String(trimmed[trimmed.index(after: commaIndex)...])
@@ -149,6 +157,11 @@ enum PrivateImageStore {
     static func mimeTypeForPath(_ storagePath: String) -> String {
         let lower = storagePath.lowercased()
         if lower.hasSuffix(".pdf")  { return "application/pdf" }
+        if lower.hasSuffix(".dcm")  { return "application/dicom" }
+        if lower.hasSuffix(".json") { return "application/json" }
+        if lower.hasSuffix(".gz")   { return "application/gzip" }
+        if lower.hasSuffix(".glb")  { return "model/gltf-binary" }
+        if lower.hasSuffix(".bin")  { return "application/octet-stream" }
         if lower.hasSuffix(".png")  { return "image/png" }
         if lower.hasSuffix(".webp") { return "image/webp" }
         return "image/jpeg"
@@ -222,16 +235,25 @@ enum PrivateImageStore {
 
     private static func normalizeMimeType(_ mimeType: String) -> String {
         let s = mimeType.trimmingCharacters(in: .whitespaces).lowercased()
-        if s == "application/pdf" { return s }
-        return s.hasPrefix("image/") ? s : "image/jpeg"
+        switch s {
+        case "application/pdf", "application/dicom", "application/json", "application/gzip", "model/gltf-binary", "application/octet-stream":
+            return s
+        default:
+            return s.hasPrefix("image/") ? s : "image/jpeg"
+        }
     }
 
     private static func extensionFor(_ mimeType: String) -> String {
         switch mimeType {
-        case "application/pdf": return ".pdf"
-        case "image/png":       return ".png"
-        case "image/webp":      return ".webp"
-        default:                return ".jpg"
+        case "application/pdf":          return ".pdf"
+        case "application/dicom":        return ".dcm"
+        case "application/json":         return ".json"
+        case "application/gzip":         return ".gz"
+        case "model/gltf-binary":        return ".glb"
+        case "application/octet-stream": return ".bin"
+        case "image/png":                return ".png"
+        case "image/webp":               return ".webp"
+        default:                         return ".jpg"
         }
     }
 

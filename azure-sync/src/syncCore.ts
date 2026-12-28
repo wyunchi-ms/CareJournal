@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { TableClient, TransactionAction } from '@azure/data-tables'
 
-export const SYNC_KINDS = new Set(['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset'])
+export const SYNC_KINDS = new Set(['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset', 'mriModel'])
 export const KEY_PATTERN = /^[a-zA-Z0-9:_-]{1,220}$/
 export const ASSET_ID_PATTERN = /^sha256:([a-f0-9]{64})$/
 export const MIME_TYPE_PATTERN = /^[a-zA-Z0-9.+-]{1,127}\/[a-zA-Z0-9.+-]{1,127}$/
@@ -26,6 +26,7 @@ export const SERVER_CAPABILITIES = {
   blobDedup: true,
   pushServerCursor: true,
   transferDescriptor: true,
+  mriModels: true,
 } as const
 
 export type TransferAuthMode = 'none' | 'bearer'
