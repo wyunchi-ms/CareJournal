@@ -37,13 +37,40 @@ interface CloudOutboxChange {
   payload?: unknown
 }
 
+type TransferAuthMode = 'none' | 'bearer'
+type BlobUploadMode = 'put' | 'azure-block'
+
+interface BlobUploadTarget {
+  url: string
+  method?: 'PUT' | 'POST'
+  headers?: Record<string, string>
+  uploadMode?: BlobUploadMode
+  auth?: TransferAuthMode
+  expiresAt?: string
+}
+
+interface BlobDownloadTarget {
+  url: string
+  headers?: Record<string, string>
+  auth?: TransferAuthMode
+  expiresAt?: string
+}
+
+interface BatchUploadItem extends Partial<BlobUploadTarget> {
+  exists: boolean
+  blobName?: string
+}
+
 interface CloudPointer {
   seq: number
   kind: CloudSyncKind
   id: string
   deleted: boolean
   updatedAt: string
+  payload?: unknown
   payloadUrl?: string
+  payloadHeaders?: Record<string, string>
+  payloadAuth?: TransferAuthMode
 }
 
 interface CloudState {
@@ -56,6 +83,31 @@ interface CloudState {
 
 interface SyncBatchResult {
   committed: Array<{ opId: string; seq: number }>
+  serverCursor?: number
+  hasRemoteChanges?: boolean
+}
+
+interface PullPageResponse {
+  changes: CloudPointer[]
+  serverCursor: number
+  lastSeq?: number
+  hasMore: boolean
+}
+
+interface SnapshotPageResponse {
+  items: CloudPointer[]
+  serverCursor: number
+  headCursor?: number
+  totalItems?: number
+  hasMore: boolean
+  nextCursor: string | null
+}
+
+export interface CloudSyncStatus {
+  localCursor: number
+  serverCursor: number
+  hasChanges: boolean
+  behindCount: number
 }
 
 export interface CloudSyncProgress {
@@ -64,12 +116,120 @@ export interface CloudSyncProgress {
   count?: { done: number; total: number }
 }
 
+export interface CloudSyncOptions {
+  prefetchDicom?: boolean
+}
+
 type ReportCloudProgress = (progress: CloudSyncProgress) => void
 
 const BASE64_BYTES_PER_BLOCK = 8 * 1024 * 1024
 const PUSH_BATCH_SIZE = 50
 const PULL_BATCH_SIZE = 100
+const UPLOAD_CONCURRENCY = 4
+const DOWNLOAD_URL_BATCH_SIZE = 200
 export const DICOM_READ_CONCURRENCY = 4
+
+const nativeTokenCache = new Map<string, { token: string; expiresAt: number }>()
+const blobDownloadTargetCache = new Map<string, { target: BlobDownloadTarget; expiresAt: number }>()
+const unsupportedSnapshotEndpoints = new Set<string>()
+const unsupportedBatchDownloadEndpoints = new Set<string>()
+const unsupportedBatchUploadEndpoints = new Set<string>()
+
+class CloudHttpError extends Error {
+  status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+export function clearCloudSessionCache() {
+  nativeTokenCache.clear()
+  blobDownloadTargetCache.clear()
+  unsupportedSnapshotEndpoints.clear()
+  unsupportedBatchDownloadEndpoints.clear()
+  unsupportedBatchUploadEndpoints.clear()
+}
+
+function parseExpiry(expiresAt: unknown, fallbackMs: number) {
+  if (typeof expiresAt === 'string') {
+    const parsed = Date.parse(expiresAt)
+    if (Number.isFinite(parsed) && parsed > Date.now()) return parsed
+  }
+  return Date.now() + fallbackMs
+}
+
+function sanitizeTransferHeaders(headers?: Record<string, string>) {
+  const result: Record<string, string> = {}
+  if (!headers || typeof headers !== 'object') return result
+  for (const [key, value] of Object.entries(headers)) {
+    if (typeof key === 'string' && key.trim() && typeof value === 'string') {
+      result[key] = value
+    }
+  }
+  return result
+}
+
+function resolveTransferUrl(endpoint: string, rawUrl: string) {
+  let resolved: URL
+  try {
+    resolved = new URL(rawUrl, `${endpoint}/`)
+  } catch {
+    throw new Error('云端返回的文件地址无效')
+  }
+  if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') {
+    throw new Error('云端返回的文件地址协议不受支持')
+  }
+  return resolved.toString()
+}
+
+function shouldAttachBearer(endpoint: string, resolvedUrl: string, auth?: TransferAuthMode) {
+  if (auth !== 'bearer') return false
+  try {
+    return new URL(resolvedUrl).origin === new URL(endpoint).origin
+  } catch {
+    return false
+  }
+}
+
+function isLegacyAzureBlockBlobUrl(resolvedUrl: string) {
+  try {
+    const parsed = new URL(resolvedUrl)
+    if (/\.(?:blob\.core\.(?:windows\.net|chinacloudapi\.cn|usgovcloudapi\.net)|blob\.storage\.azure\.net)$/i.test(parsed.hostname)) {
+      return true
+    }
+    return parsed.searchParams.has('sig')
+      && parsed.searchParams.has('se')
+      && parsed.searchParams.has('sp')
+      && parsed.searchParams.get('sr') === 'b'
+  } catch {
+    return false
+  }
+}
+
+function resolveUploadMode(resolvedUrl: string, uploadMode?: BlobUploadMode): BlobUploadMode {
+  if (uploadMode === 'put' || uploadMode === 'azure-block') return uploadMode
+  return isLegacyAzureBlockBlobUrl(resolvedUrl) ? 'azure-block' : 'put'
+}
+
+function cachedDownloadTarget(endpoint: string, assetId: string) {
+  const key = `${endpoint}\n${assetId}`
+  const entry = blobDownloadTargetCache.get(key)
+  if (!entry) return undefined
+  if (entry.expiresAt <= Date.now() + 30_000) {
+    blobDownloadTargetCache.delete(key)
+    return undefined
+  }
+  return entry.target
+}
+
+function rememberDownloadTarget(endpoint: string, assetId: string, target: BlobDownloadTarget) {
+  blobDownloadTargetCache.set(`${endpoint}\n${assetId}`, {
+    target,
+    expiresAt: parseExpiry(target.expiresAt, 50 * 60 * 1000),
+  })
+}
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return responseJson<T>(await fetchHarmonyCloud(url, init))
@@ -78,14 +238,14 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 async function responseJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const body = await response.json().catch(() => undefined) as { error?: string } | undefined
-    throw new Error(body?.error || `云同步请求失败（HTTP ${response.status}）`)
+    throw new CloudHttpError(response.status, body?.error || `云同步请求失败（HTTP ${response.status}）`)
   }
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
 }
 
 async function login(credentials: CloudCredentials) {
-  return requestJson<{ token: string }>(`${normalizedEndpoint(credentials.endpoint)}/api/v1/login`, {
+  return requestJson<{ token: string; expiresIn?: number; expiresAt?: string }>(`${normalizedEndpoint(credentials.endpoint)}/api/v1/login`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ username: credentials.username, password: credentials.password }),
@@ -94,16 +254,16 @@ async function login(credentials: CloudCredentials) {
 
 export async function testCloudConnection(credentials: CloudCredentials) {
   const endpoint = normalizedEndpoint(credentials.endpoint)
-  await login({ ...credentials, endpoint })
+  const cacheKey = `${endpoint}\n${credentials.username ?? ''}`
+  nativeTokenCache.delete(cacheKey)
+  const result = await login({ ...credentials, endpoint })
+  const expiresAt = typeof result.expiresAt === 'string' && Number.isFinite(Date.parse(result.expiresAt))
+    ? Date.parse(result.expiresAt)
+    : Date.now() + Math.min(typeof result.expiresIn === 'number' && result.expiresIn > 0 ? result.expiresIn : 3600, 30 * 24 * 3600) * 1000
+  nativeTokenCache.set(cacheKey, { token: result.token, expiresAt })
 }
 
-async function cloudSession(onConnect?: () => void) {
-  const browserProfile = getBrowserCloudProfile()
-  if (browserProfile) {
-    const token = await resumeBrowserCloud()
-    if (!token) throw new Error('请在「个人云同步」登录后再访问云端')
-    return { endpoint: browserProfile.endpoint, token }
-  }
+async function readNativeCredentials(): Promise<{ endpoint: string; credentials: CloudCredentials }> {
   const raw = await getSecureCloudCredentials()
   if (!raw) throw new Error('请先配置云同步服务器')
   let credentials: CloudCredentials
@@ -112,10 +272,29 @@ async function cloudSession(onConnect?: () => void) {
   } catch {
     throw new Error('云同步服务器配置无效，请重新保存')
   }
-  const endpoint = normalizedEndpoint(credentials.endpoint)
+  return { endpoint: normalizedEndpoint(credentials.endpoint), credentials }
+}
+
+async function cloudSession(onConnect?: () => void, forceRefresh = false) {
+  const browserProfile = getBrowserCloudProfile()
+  if (browserProfile) {
+    const token = await resumeBrowserCloud()
+    if (!token) throw new Error('请在「云同步」登录后再访问云端')
+    return { endpoint: browserProfile.endpoint, token }
+  }
+  const { endpoint, credentials } = await readNativeCredentials()
+  const cacheKey = `${endpoint}\n${credentials.username}`
+  const cached = !forceRefresh ? nativeTokenCache.get(cacheKey) : undefined
+  if (cached && cached.expiresAt > Date.now() + 60_000) {
+    return { endpoint, token: cached.token }
+  }
   onConnect?.()
-  const { token } = await login({ ...credentials, endpoint })
-  return { endpoint, token }
+  const result = await login({ ...credentials, endpoint })
+  const expiresAt = typeof result.expiresAt === 'string' && Number.isFinite(Date.parse(result.expiresAt))
+    ? Date.parse(result.expiresAt)
+    : Date.now() + Math.min(typeof result.expiresIn === 'number' && result.expiresIn > 0 ? result.expiresIn : 3600, 30 * 24 * 3600) * 1000
+  nativeTokenCache.set(cacheKey, { token: result.token, expiresAt })
+  return { endpoint, token: result.token }
 }
 
 type CloudAssetSession = () => ReturnType<typeof cloudSession>
@@ -143,16 +322,22 @@ async function authenticatedJson<T>(endpoint: string, token: string, path: strin
     },
   })
   const response = await send(token)
-  if (browser && response.status === 401) {
-    if (getBrowserCloudToken() === token) lockBrowserCloud()
-    const renewed = await resumeBrowserCloud()
-    if (renewed) {
-      const retry = await send(renewed)
-      if (retry.status !== 401) return responseJson<T>(retry)
-      if (getBrowserCloudToken() === renewed) lockBrowserCloud()
-      throw new Error('服务器不接受续登后的凭据，请检查云同步账号')
+  if (response.status === 401) {
+    if (browser) {
+      if (getBrowserCloudToken() === token) lockBrowserCloud()
+      const renewed = await resumeBrowserCloud()
+      if (renewed) {
+        const retry = await send(renewed)
+        if (retry.status !== 401) return responseJson<T>(retry)
+        if (getBrowserCloudToken() === renewed) lockBrowserCloud()
+        throw new Error('服务器不接受续登后的凭据，请检查云同步账号')
+      }
+      throw new Error('云同步登录已过期，请重新登录')
     }
-    throw new Error('云同步登录已过期，请重新登录')
+    const refreshed = await cloudSession(undefined, true)
+    const retry = await send(refreshed.token)
+    if (retry.status !== 401) return responseJson<T>(retry)
+    throw new Error('服务器不接受续登后的凭据，请检查云同步账号')
   }
   return responseJson<T>(response)
 }
@@ -169,34 +354,114 @@ function blockIdentifier(index: number) {
   return btoa(`cj-${index.toString().padStart(10, '0')}`)
 }
 
-async function uploadAsset(
+function decodeBase64Bytes(base64: string): Uint8Array<ArrayBuffer> {
+  if (!base64) return new Uint8Array(new ArrayBuffer(0))
+  const chunkSize = 4 * 1024 * 1024
+  const chunks: Uint8Array<ArrayBuffer>[] = []
+  let totalLength = 0
+  for (let offset = 0; offset < base64.length; offset += chunkSize) {
+    const binary = atob(base64.slice(offset, Math.min(base64.length, offset + chunkSize)))
+    const chunk = new Uint8Array(new ArrayBuffer(binary.length))
+    for (let i = 0; i < binary.length; i += 1) chunk[i] = binary.charCodeAt(i)
+    chunks.push(chunk)
+    totalLength += chunk.byteLength
+  }
+  if (chunks.length === 1) return chunks[0]
+  const bytes = new Uint8Array(new ArrayBuffer(totalLength))
+  let position = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, position)
+    position += chunk.byteLength
+  }
+  return bytes
+}
+
+async function renewBearerToken(currentToken: string): Promise<string | undefined> {
+  if (getBrowserCloudProfile()) {
+    if (getBrowserCloudToken() === currentToken) lockBrowserCloud()
+    return resumeBrowserCloud()
+  }
+  return (await cloudSession(undefined, true)).token
+}
+
+async function sendTransferRequest(
   endpoint: string,
   token: string,
-  asset: MediaAsset,
+  resolvedUrl: string,
+  auth: TransferAuthMode | undefined,
+  buildInit: (accessToken?: string) => RequestInit,
+) {
+  const useBearer = shouldAttachBearer(endpoint, resolvedUrl, auth)
+  const response = await fetchHarmonyCloud(resolvedUrl, buildInit(useBearer ? token : undefined))
+  if (response.status === 401 && useBearer) {
+    const renewed = await renewBearerToken(token)
+    if (renewed) {
+      return fetchHarmonyCloud(resolvedUrl, buildInit(renewed))
+    }
+  }
+  return response
+}
+
+async function uploadDirectToUrl(
+  endpoint: string,
+  token: string,
+  target: BlobUploadTarget,
+  resolvedUrl: string,
+  mimeType: string,
   dataUrl: string,
   onBlocks: (done: number, total: number) => void,
 ) {
-  const { url } = await authenticatedJson<{ url: string }>(endpoint, token, 'blobs/upload', {
-    method: 'POST',
-    body: JSON.stringify({ assetId: asset.id, mimeType: asset.mimeType }),
-  })
+  const payload = base64ImageBytes(dataUrl)
+  const bytes = decodeBase64Bytes(payload)
+  if (bytes.byteLength === 0) throw new Error('不能上传空素材')
+  onBlocks(0, 1)
+  const baseHeaders = sanitizeTransferHeaders(target.headers)
+  const hasContentType = Object.keys(baseHeaders).some((key) => key.toLowerCase() === 'content-type')
+  const method = target.method === 'POST' ? 'POST' : 'PUT'
+  const response = await sendTransferRequest(endpoint, token, resolvedUrl, target.auth, (accessToken) => ({
+    method,
+    headers: {
+      ...(!hasContentType ? { 'content-type': mimeType || 'application/octet-stream' } : {}),
+      ...baseHeaders,
+      ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+    },
+    body: bytes,
+  }))
+  if (!response.ok) throw new Error(`核磁/报告素材上传失败（HTTP ${response.status}），可安全重试`)
+  onBlocks(1, 1)
+}
+
+async function uploadBlocksToUrl(
+  endpoint: string,
+  token: string,
+  target: BlobUploadTarget,
+  resolvedUrl: string,
+  mimeType: string,
+  dataUrl: string,
+  onBlocks: (done: number, total: number) => void,
+) {
   const payload = base64ImageBytes(dataUrl)
   const totalBlocks = Math.ceil(payload.length / BASE64_BYTES_PER_BLOCK)
   if (totalBlocks) onBlocks(0, totalBlocks)
+  const baseHeaders = sanitizeTransferHeaders(target.headers)
   const blockIds: string[] = []
   for (let offset = 0, index = 0; offset < payload.length; offset += BASE64_BYTES_PER_BLOCK, index += 1) {
     const chunk = payload.slice(offset, Math.min(payload.length, offset + BASE64_BYTES_PER_BLOCK))
     const binary = atob(chunk)
     const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0))
     const blockId = blockIdentifier(index)
-    const blockUrl = new URL(url)
+    const blockUrl = new URL(resolvedUrl)
     blockUrl.searchParams.set('comp', 'block')
     blockUrl.searchParams.set('blockid', blockId)
-    const response = await fetchHarmonyCloud(blockUrl.toString(), {
+    const response = await sendTransferRequest(endpoint, token, blockUrl.toString(), target.auth, (accessToken) => ({
       method: 'PUT',
-      headers: { 'x-ms-version': '2023-11-03' },
+      headers: {
+        ...baseHeaders,
+        'x-ms-version': '2023-11-03',
+        ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+      },
       body: bytes,
-    })
+    }))
     if (!response.ok) throw new Error(`核磁/报告素材上传失败（HTTP ${response.status}），可安全重试`)
     blockIds.push(blockId)
     onBlocks(blockIds.length, totalBlocks)
@@ -204,18 +469,64 @@ async function uploadAsset(
   if (blockIds.length === 0) throw new Error('不能上传空素材')
   const list = blockIds.map((id) => `<Latest>${id}</Latest>`).join('')
   const xml = `<?xml version="1.0" encoding="utf-8"?><BlockList>${list}</BlockList>`
-  const commitUrl = new URL(url)
+  const commitUrl = new URL(resolvedUrl)
   commitUrl.searchParams.set('comp', 'blocklist')
-  const committed = await fetchHarmonyCloud(commitUrl.toString(), {
+  const committed = await sendTransferRequest(endpoint, token, commitUrl.toString(), target.auth, (accessToken) => ({
     method: 'PUT',
     headers: {
+      ...baseHeaders,
       'x-ms-version': '2023-11-03',
-      'x-ms-blob-content-type': asset.mimeType || 'application/octet-stream',
+      'x-ms-blob-content-type': mimeType || 'application/octet-stream',
       'content-type': 'application/xml',
+      ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
     },
     body: xml,
-  })
+  }))
   if (!committed.ok) throw new Error(`无法完成素材上传（HTTP ${committed.status}），可安全重试`)
+}
+
+async function uploadAsset(
+  endpoint: string,
+  token: string,
+  asset: MediaAsset,
+  onBlocks: (done: number, total: number) => void,
+  prefetched?: BatchUploadItem,
+): Promise<{ skipped: boolean }> {
+  if (prefetched?.exists) return { skipped: true }
+  let target: BlobUploadTarget | undefined = prefetched?.url
+    ? {
+      url: prefetched.url,
+      method: prefetched.method,
+      headers: prefetched.headers,
+      uploadMode: prefetched.uploadMode,
+      auth: prefetched.auth,
+      expiresAt: prefetched.expiresAt,
+    }
+    : undefined
+  if (!target) {
+    const result = await authenticatedJson<BlobUploadTarget & { alreadyExists?: boolean }>(endpoint, token, 'blobs/upload', {
+      method: 'POST',
+      body: JSON.stringify({ assetId: asset.id, mimeType: asset.mimeType }),
+    })
+    if (result.alreadyExists) return { skipped: true }
+    target = result
+  }
+  if (!target.url) throw new Error('服务器未返回有效的附件上传地址')
+  let materialized = await materializeStoredImage(asset)
+  if (!materialized.dataUrl && materialized.storagePath) {
+    materialized = await materializeStoredImage(materialized)
+  }
+  if (!materialized.dataUrl) {
+    throw new Error(`素材“${asset.name}”在本机不可用，无法上传云端`)
+  }
+  const resolvedUrl = resolveTransferUrl(endpoint, target.url)
+  const mode = resolveUploadMode(resolvedUrl, target.uploadMode)
+  if (mode === 'azure-block') {
+    await uploadBlocksToUrl(endpoint, token, target, resolvedUrl, asset.mimeType, materialized.dataUrl, onBlocks)
+  } else {
+    await uploadDirectToUrl(endpoint, token, target, resolvedUrl, asset.mimeType, materialized.dataUrl, onBlocks)
+  }
+  return { skipped: false }
 }
 
 function jsonWithoutLocalFileFields(value: unknown): unknown {
@@ -234,18 +545,14 @@ async function makeOutboxChange(
   token: string,
   change: CloudOutboxChange,
   onBlocks: (done: number, total: number) => void,
+  prefetched?: BatchUploadItem,
 ) {
   let payload = change.payload
+  let skippedAsset = false
   if (!change.deletedAt && change.kind === 'asset') {
     const asset = change.payload as MediaAsset
-    let materialized = await materializeStoredImage(asset)
-    if (!materialized.dataUrl && materialized.storagePath) {
-      materialized = await materializeStoredImage(materialized)
-    }
-    if (!materialized.dataUrl) {
-      throw new Error(`素材“${asset.name}”在本机不可用，无法上传云端`)
-    }
-    await uploadAsset(endpoint, token, asset, materialized.dataUrl, onBlocks)
+    const uploaded = await uploadAsset(endpoint, token, asset, onBlocks, prefetched)
+    skippedAsset = uploaded.skipped
     payload = {
       ...asset,
       dataUrl: '',
@@ -265,12 +572,54 @@ async function makeOutboxChange(
     ...(canonical !== undefined ? { payload: canonical } : {}),
   })
   const opId = await digestHex(`${change.kind}:${change.entityId}:${change.updatedAt}:${change.deletedAt ?? ''}:${body}`)
-  return { opId, kind: change.kind, id: change.entityId, updatedAt: change.updatedAt, deletedAt: change.deletedAt, payload: canonical }
+  return {
+    wire: { opId, kind: change.kind, id: change.entityId, updatedAt: change.updatedAt, deletedAt: change.deletedAt, payload: canonical },
+    skippedAsset,
+  }
 }
 
 async function digestHex(value: string) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+async function prefetchUploadBatch(
+  endpoint: string,
+  token: string,
+  assets: MediaAsset[],
+): Promise<Record<string, BatchUploadItem> | undefined> {
+  if (assets.length < 2 || unsupportedBatchUploadEndpoints.has(endpoint)) return undefined
+  const unique = new Map<string, string>()
+  for (const asset of assets) {
+    if (/^sha256:[a-f0-9]{64}$/.test(asset.id) && !unique.has(asset.id)) {
+      unique.set(asset.id, asset.mimeType || 'application/octet-stream')
+    }
+  }
+  if (unique.size < 2) return undefined
+  try {
+    const result = await authenticatedJson<{ items?: Record<string, BatchUploadItem> }>(
+      endpoint,
+      token,
+      'blobs/upload-batch',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          assets: [...unique.entries()].map(([assetId, mimeType]) => ({ assetId, mimeType })),
+        }),
+      },
+    )
+    if (!result || typeof result.items !== 'object' || result.items === null) {
+      unsupportedBatchUploadEndpoints.add(endpoint)
+      return undefined
+    }
+    return result.items
+  } catch (error) {
+    if (error instanceof CloudHttpError && (error.status === 404 || error.status === 405)) {
+      unsupportedBatchUploadEndpoints.add(endpoint)
+      return undefined
+    }
+    throw error
+  }
 }
 
 async function seedInitialOutbox(report: ReportCloudProgress) {
@@ -328,46 +677,134 @@ async function syncDeviceId() {
   return state
 }
 
-async function pushOutbox(endpoint: string, token: string, deviceId: string, report: ReportCloudProgress, previouslySent = 0) {
+async function pushOutbox(
+  endpoint: string,
+  token: string,
+  deviceId: string,
+  initialCursor: number,
+  report: ReportCloudProgress,
+  previouslySent = 0,
+) {
   let total = 0
+  let skippedAssets = 0
+  let currentCursor = initialCursor
+  let sawPush = false
+  let canSkipPull = true
+
   while (true) {
     const changes = await repository.listCloudOutbox()
     if (!changes.length) break
+    sawPush = true
     const batch = changes.slice(0, PUSH_BATCH_SIZE)
-    const wireChanges = []
     const sent = previouslySent + total
     const queued = sent + changes.length
-    for (const [index, change] of batch.entries()) {
-      const current = `正在处理第 ${sent + index + 1} 项，共 ${queued} 项；已提交 ${sent} 项`
-      const attachment = change.kind === 'asset' && !change.deletedAt
-      report({ message: attachment ? '正在读取并准备上传附件' : '正在准备上传本机变更', detail: current })
-      wireChanges.push(await makeOutboxChange(endpoint, token, change, (done, total) => {
+
+    const batchAssets = batch
+      .filter((change) => change.kind === 'asset' && !change.deletedAt)
+      .map((change) => change.payload as MediaAsset)
+    if (batchAssets.length >= 2) {
+      report({
+        message: '正在核对云端已有附件',
+        detail: `本批待检查 ${batchAssets.length} 个附件（已提交 ${sent} / ${queued} 条记录与索引）`,
+        count: { done: sent, total: queued },
+      })
+    }
+    const prefetchedUploads = await prefetchUploadBatch(endpoint, token, batchAssets)
+
+    const wireChanges = new Array<Awaited<ReturnType<typeof makeOutboxChange>>['wire']>(batch.length)
+    if (batchAssets.length <= 1) {
+      for (const [index, change] of batch.entries()) {
+        const current = `正在处理第 ${sent + index + 1} / ${queued} 条记录与索引（已提交 ${sent} 条）`
+        const attachment = change.kind === 'asset' && !change.deletedAt
         report({
-          message: done === total ? '正在确认附件已保存' : '正在上传附件',
-          detail: `${current} · 已上传 ${done} / ${total} 个分块`,
-          count: { done, total },
+          message: attachment ? '正在读取并准备上传附件' : '正在准备上传本机变更',
+          detail: current,
+          count: { done: sent + index, total: queued },
         })
+        const prepared = await makeOutboxChange(
+          endpoint,
+          token,
+          change,
+          (done, blockTotal) => {
+            report({
+              message: done === blockTotal ? '正在确认附件已保存' : '正在上传附件',
+              detail: `${current} · 已上传 ${done} / ${blockTotal} 个分块`,
+              count: { done, total: blockTotal },
+            })
+          },
+          attachment ? prefetchedUploads?.[change.entityId] : undefined,
+        )
+        if (prepared.skippedAsset) skippedAssets += 1
+        wireChanges[index] = prepared.wire
+      }
+    } else {
+      let preparedCount = 0
+      let next = 0
+      const updateBatchProgress = () => report({
+        message: '正在并发准备与上传附件',
+        detail: `已完成 ${sent + preparedCount} / ${queued} 条记录与索引${skippedAssets ? `（秒传跳过 ${skippedAssets} 个）` : ''}`,
+        count: { done: sent + preparedCount, total: queued },
+      })
+      updateBatchProgress()
+      await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, batch.length) }, async () => {
+        while (next < batch.length) {
+          const index = next++
+          const change = batch[index]
+          const attachment = change.kind === 'asset' && !change.deletedAt
+          const prepared = await makeOutboxChange(
+            endpoint,
+            token,
+            change,
+            () => undefined,
+            attachment ? prefetchedUploads?.[change.entityId] : undefined,
+          )
+          if (prepared.skippedAsset) skippedAssets += 1
+          wireChanges[index] = prepared.wire
+          preparedCount += 1
+          updateBatchProgress()
+        }
       }))
     }
-    report({ message: '正在向服务器提交本批变更', detail: `本批 ${batch.length} 项；已提交 ${sent} / ${queued} 项` })
+
+    report({
+      message: '正在向服务器提交本批变更',
+      detail: `本批 ${batch.length} 条；已提交 ${sent} / ${queued} 条记录与索引`,
+      count: { done: sent, total: queued },
+    })
     const result = await authenticatedJson<SyncBatchResult>(endpoint, token, 'sync', {
       method: 'POST',
-      body: JSON.stringify({ deviceId, changes: wireChanges }),
+      body: JSON.stringify({ deviceId, lastCursor: currentCursor, changes: wireChanges }),
     })
     const committedIds = new Set(result.committed.map(({ opId }) => opId))
-    for (const change of batch) {
-      const wire = wireChanges.find((item) => item.kind === change.kind && item.id === change.entityId)
+    const latestOutbox = new Map((await repository.listCloudOutbox()).map((item) => [item.id, item]))
+    for (const [index, change] of batch.entries()) {
+      const wire = wireChanges[index]
       if (wire && committedIds.has(wire.opId)) {
-        const latest = (await repository.listCloudOutbox()).find((item) => item.id === change.id)
+        const latest = latestOutbox.get(change.id)
         if (latest?.updatedAt === change.updatedAt && latest.deletedAt === change.deletedAt) {
           await repository.removeCloudOutbox(change.id)
         }
       }
     }
+    if (result.hasRemoteChanges === false && typeof result.serverCursor === 'number') {
+      currentCursor = Math.max(currentCursor, result.serverCursor)
+    } else {
+      canSkipPull = false
+    }
     total += result.committed.length
-    report({ message: '已提交本批变更', detail: `本次已提交 ${previouslySent + total} 项` })
+    report({
+      message: '已提交本批变更',
+      detail: `本次已提交 ${previouslySent + total} / ${queued} 条记录与索引`,
+      count: { done: Math.min(previouslySent + total, queued), total: queued },
+    })
   }
-  return total
+
+  return {
+    sent: total,
+    skippedAssets,
+    serverCursor: currentCursor,
+    canSkipPull: sawPush && canSkipPull,
+  }
 }
 
 function emptySnapshot(): LanSyncSnapshot {
@@ -385,6 +822,206 @@ function emptySnapshot(): LanSyncSnapshot {
   }
 }
 
+async function applyPointersToLocal(
+  endpoint: string,
+  token: string,
+  pointers: CloudPointer[],
+  state: CloudState,
+  mergeSnapshot: (snapshot: LanSyncSnapshot) => Promise<unknown>,
+  onPhase: (phase: string) => void,
+  report: ReportCloudProgress,
+  cursorLabel: number,
+  totalSoFar: number,
+  overallCount?: { done: number; total: number },
+) {
+  const snapshot = emptySnapshot()
+  const tombstones = new Map<string, SyncTombstone>()
+  const byKind = {
+    event: new Map<string, TreatmentEvent>(),
+    chemotherapyTemplate: new Map<string, ChemotherapyTemplate>(),
+    record: new Map<string, ExamRecord>(),
+    pin: new Map<string, ChartPin>(),
+    reimbursementPlan: new Map<string, ReimbursementPlan>(),
+    asset: new Map<string, MediaAsset>(),
+  }
+
+  const applyEntity = (change: CloudPointer, payload: unknown) => {
+    const value = payload as { id?: string }
+    if (!value || value.id !== change.id) throw new Error('云端记录标识不匹配')
+    switch (change.kind) {
+      case 'event': byKind.event.set(change.id, payload as TreatmentEvent); break
+      case 'chemotherapyTemplate': byKind.chemotherapyTemplate.set(change.id, payload as ChemotherapyTemplate); break
+      case 'record': byKind.record.set(change.id, payload as ExamRecord); break
+      case 'pin': byKind.pin.set(change.id, payload as ChartPin); break
+      case 'reimbursementPlan': byKind.reimbursementPlan.set(change.id, payload as ReimbursementPlan); break
+      case 'asset':
+        byKind.asset.set(change.id, {
+          ...(payload as MediaAsset),
+          dataUrl: '',
+          pendingSync: true,
+        })
+        break
+    }
+  }
+
+  const remotePointers: CloudPointer[] = []
+  for (const change of pointers) {
+    if (change.deleted) {
+      const id = `${change.kind}:${change.id}`
+      tombstones.set(id, {
+        id,
+        entityKind: change.kind,
+        entityId: change.id,
+        deletedAt: change.updatedAt,
+        updatedAt: change.updatedAt,
+      })
+    } else if (change.payload !== undefined) {
+      applyEntity(change, change.payload)
+    } else {
+      remotePointers.push(change)
+    }
+  }
+
+  if (remotePointers.length > 0) {
+    onPhase(`下载云端条目（${cursorLabel}）`)
+    const showDownload = (done: number) => report({
+      message: '正在下载本批云端条目',
+      detail: `本批已读取 ${done} / ${remotePointers.length} 条；已缓存 ${totalSoFar} 条记录与索引`,
+      count: { done, total: remotePointers.length },
+    })
+    showDownload(0)
+    for (let index = 0; index < remotePointers.length; index += 8) {
+      const chunk = remotePointers.slice(index, index + 8)
+      const payloads = await Promise.all(chunk.map(async (change) => {
+        if (!change.payloadUrl) throw new Error('云端变更缺少数据地址')
+        const resolvedUrl = resolveTransferUrl(endpoint, change.payloadUrl)
+        const baseHeaders = sanitizeTransferHeaders(change.payloadHeaders)
+        const response = await sendTransferRequest(endpoint, token, resolvedUrl, change.payloadAuth, (accessToken) => ({
+          ...(Object.keys(baseHeaders).length > 0 || accessToken
+            ? {
+              headers: {
+                ...baseHeaders,
+                ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+              },
+            }
+            : {}),
+        }))
+        return { change, payload: await responseJson<unknown>(response) }
+      }))
+      for (const { change, payload } of payloads) {
+        applyEntity(change, payload)
+      }
+      showDownload(index + chunk.length)
+    }
+  }
+
+  snapshot.events = [...byKind.event.values()]
+  snapshot.chemotherapyTemplates = [...byKind.chemotherapyTemplate.values()]
+  snapshot.records = [...byKind.record.values()]
+  snapshot.pins = [...byKind.pin.values()]
+  snapshot.reimbursementPlans = [...byKind.reimbursementPlan.values()]
+  snapshot.assets = [...byKind.asset.values()]
+  snapshot.tombstones = [...tombstones.values()]
+
+  onPhase(`合并云端条目（${cursorLabel}）`)
+  const mergedSoFar = totalSoFar + pointers.length
+  report({
+    message: '正在合并到本机',
+    detail: `本批 ${pointers.length} 条；累计 ${mergedSoFar} 条记录与附件索引（核磁原图点开再缓存）`,
+    ...(overallCount && { count: overallCount }),
+  })
+  await mergeSnapshot(snapshot)
+
+  if (state.recoveringLegacy) {
+    const outbox = await repository.listCloudOutbox()
+    for (const change of pointers) {
+      if (change.deleted) continue
+      const queued = outbox.find((item) => item.id === `${change.kind}:${change.id}`)
+      if (!queued || queued.deletedAt || queued.updatedAt !== change.updatedAt) continue
+      if (change.kind === 'asset') {
+        const asset = queued.payload as MediaAsset
+        if (!asset.pendingSync || asset.dataUrl || asset.storagePath || asset.localUri || asset.sourceUri) continue
+      }
+      await repository.removeCloudOutbox(queued.id)
+    }
+  }
+}
+
+async function pullSnapshot(
+  endpoint: string,
+  token: string,
+  state: CloudState,
+  mergeSnapshot: (snapshot: LanSyncSnapshot) => Promise<unknown>,
+  onPhase: (phase: string) => void,
+  report: ReportCloudProgress,
+): Promise<{ cursor: number; headCursor: number; received: number } | undefined> {
+  if (unsupportedSnapshotEndpoints.has(endpoint)) return undefined
+  let cursorToken: string | undefined
+  let anchorCursor: number | undefined
+  let latestHeadCursor = 0
+  let knownTotalItems: number | undefined
+  let total = 0
+
+  while (true) {
+    onPhase('获取云端快照')
+    report({
+      message: '正在拉取云端记录与索引',
+      detail: knownTotalItems
+        ? `已同步 ${total} / ${knownTotalItems} 条记录与附件索引（核磁原图点开再缓存）`
+        : total > 0
+          ? `已同步 ${total} 条记录与附件索引（核磁原图点开再缓存）`
+          : '正在向服务器查询最新列表…',
+      ...(knownTotalItems && knownTotalItems > 0 ? { count: { done: Math.min(total, knownTotalItems), total: knownTotalItems } } : {}),
+    })
+    const query = `sync/snapshot?limit=${PULL_BATCH_SIZE}&includePayload=true${cursorToken ? `&cursorToken=${encodeURIComponent(cursorToken)}` : ''}`
+    let page: SnapshotPageResponse
+    try {
+      page = await authenticatedJson<SnapshotPageResponse>(endpoint, token, query)
+    } catch (error) {
+      if (!cursorToken && error instanceof CloudHttpError && (error.status === 404 || error.status === 405)) {
+        unsupportedSnapshotEndpoints.add(endpoint)
+        return undefined
+      }
+      throw error
+    }
+    if (!page || !Array.isArray(page.items) || typeof page.serverCursor !== 'number') {
+      if (!cursorToken) {
+        unsupportedSnapshotEndpoints.add(endpoint)
+        return undefined
+      }
+      throw new Error('云端快照响应格式无效')
+    }
+    if (anchorCursor === undefined) anchorCursor = page.serverCursor
+    if (typeof page.totalItems === 'number' && Number.isFinite(page.totalItems) && page.totalItems > 0) {
+      knownTotalItems = page.totalItems
+    }
+    latestHeadCursor = Math.max(latestHeadCursor, page.headCursor ?? page.serverCursor)
+
+    if (page.items.length > 0) {
+      const nextTotal = total + page.items.length
+      const overallCount = knownTotalItems
+        ? { done: Math.min(nextTotal, knownTotalItems), total: knownTotalItems }
+        : !page.hasMore
+          ? { done: nextTotal, total: nextTotal }
+          : undefined
+      await applyPointersToLocal(endpoint, token, page.items, state, mergeSnapshot, onPhase, report, anchorCursor, total, overallCount)
+      total = nextTotal
+    }
+    if (!page.hasMore || !page.nextCursor) break
+    cursorToken = page.nextCursor
+  }
+
+  const cursor = anchorCursor ?? 0
+  onPhase(`保存同步进度（${cursor}）`)
+  report({
+    message: '正在保存同步进度',
+    detail: `已同步 ${total} 条记录与附件索引`,
+    count: { done: Math.max(1, total), total: Math.max(1, total) },
+  })
+  await repository.setCloudSyncState({ ...state, cursor })
+  return { cursor, headCursor: Math.max(cursor, latestHeadCursor), received: total }
+}
+
 async function pullPages(
   endpoint: string,
   token: string,
@@ -393,127 +1030,106 @@ async function pullPages(
   onPhase: (phase: string) => void,
   report: ReportCloudProgress,
 ) {
+  const startCursor = state.cursor
   let cursor = state.cursor
+  let targetCursor = state.cursor
   let total = 0
+  const cursorCount = (currentCursor: number) => {
+    const span = targetCursor - startCursor
+    if (span <= 0) return undefined
+    return { done: Math.min(span, Math.max(0, currentCursor - startCursor)), total: span }
+  }
   while (true) {
     onPhase(`获取云端索引（${cursor}）`)
-    report({ message: '正在获取云端变更列表', detail: `已合并 ${total} 项` })
-    const page = await authenticatedJson<{
-      changes: CloudPointer[]
-      serverCursor: number
-      hasMore: boolean
-    }>(endpoint, token, `sync?cursor=${cursor}&limit=${PULL_BATCH_SIZE}`)
+    const currentProgress = cursorCount(cursor)
+    report({
+      message: '正在获取云端变更列表',
+      detail: total > 0 ? `已更新 ${total} 条记录与附件索引` : '正在向服务器查询最新变更…',
+      ...(currentProgress && { count: currentProgress }),
+    })
+    const excludeParam = !state.recoveringLegacy && state.deviceId
+      ? `&excludeDeviceId=${encodeURIComponent(state.deviceId)}`
+      : ''
+    const page = await authenticatedJson<PullPageResponse>(
+      endpoint,
+      token,
+      `sync?cursor=${cursor}&limit=${PULL_BATCH_SIZE}&includePayload=true&compact=true${excludeParam}`,
+    )
+    if (typeof page.serverCursor === 'number') {
+      targetCursor = Math.max(targetCursor, page.serverCursor)
+    }
     if (!page.changes.length) {
-      cursor = Math.max(cursor, page.serverCursor)
+      const prevCursor = cursor
+      const nextCursor = Math.max(cursor, page.lastSeq ?? 0, page.hasMore ? 0 : page.serverCursor)
+      if (nextCursor > cursor) {
+        cursor = nextCursor
+        await repository.setCloudSyncState({ ...state, cursor })
+      }
+      if (page.hasMore && nextCursor > prevCursor) continue
       break
     }
-    const snapshot = emptySnapshot()
-    const tombstones = new Map<string, SyncTombstone>()
-    const byKind = {
-      event: new Map<string, TreatmentEvent>(),
-      chemotherapyTemplate: new Map<string, ChemotherapyTemplate>(),
-      record: new Map<string, ExamRecord>(),
-      pin: new Map<string, ChartPin>(),
-      reimbursementPlan: new Map<string, ReimbursementPlan>(),
-      asset: new Map<string, MediaAsset>(),
-    }
-    const pageChanges = page.changes.sort((a, b) => a.seq - b.seq)
-    onPhase(`下载云端条目（${cursor}）`)
-    const showDownload = (done: number) => report({
-      message: '正在下载本批云端条目',
-      detail: `本批已读取 ${done} / ${pageChanges.length} 项；已合并 ${total} 项`,
-      count: { done, total: pageChanges.length },
-    })
-    showDownload(0)
-    for (let index = 0; index < pageChanges.length; index += 8) {
-      const chunk = pageChanges.slice(index, index + 8)
-      const payloads = await Promise.all(chunk.map(async (change) => {
-        if (change.deleted) return { change }
-        if (!change.payloadUrl) throw new Error('云端变更缺少数据地址')
-        return { change, payload: await requestJson<unknown>(change.payloadUrl) }
-      }))
-      for (const { change, payload } of payloads) {
-        if (change.deleted) {
-          const id = `${change.kind}:${change.id}`
-          tombstones.set(id, {
-            id,
-            entityKind: change.kind,
-            entityId: change.id,
-            deletedAt: change.updatedAt,
-            updatedAt: change.updatedAt,
-          })
-          continue
-        }
-        showDownload(index + chunk.length)
-        const value = payload as { id?: string }
-        if (!value || value.id !== change.id) throw new Error('云端记录标识不匹配')
-        switch (change.kind) {
-          case 'event': byKind.event.set(change.id, payload as TreatmentEvent); break
-          case 'chemotherapyTemplate': byKind.chemotherapyTemplate.set(change.id, payload as ChemotherapyTemplate); break
-          case 'record': byKind.record.set(change.id, payload as ExamRecord); break
-          case 'pin': byKind.pin.set(change.id, payload as ChartPin); break
-          case 'reimbursementPlan': byKind.reimbursementPlan.set(change.id, payload as ReimbursementPlan); break
-          case 'asset':
-            byKind.asset.set(change.id, {
-              ...(payload as MediaAsset),
-              dataUrl: '',
-              pendingSync: true,
-            })
-            break
-        }
-      }
-    }
-    snapshot.events = [...byKind.event.values()]
-    snapshot.chemotherapyTemplates = [...byKind.chemotherapyTemplate.values()]
-    snapshot.records = [...byKind.record.values()]
-    snapshot.pins = [...byKind.pin.values()]
-    snapshot.reimbursementPlans = [...byKind.reimbursementPlan.values()]
-    snapshot.assets = [...byKind.asset.values()]
-    snapshot.tombstones = [...tombstones.values()]
-    onPhase(`合并云端条目（${cursor}）`)
-    report({ message: '正在合并到本机', detail: `本批 ${pageChanges.length} 项；已合并 ${total} 项` })
-    await mergeSnapshot(snapshot)
-    if (state.recoveringLegacy) {
-      const outbox = await repository.listCloudOutbox()
-      for (const change of pageChanges) {
-        if (change.deleted) continue
-        const queued = outbox.find((item) => item.id === `${change.kind}:${change.id}`)
-        if (!queued || queued.deletedAt || queued.updatedAt !== change.updatedAt) continue
-        if (change.kind === 'asset') {
-          const asset = queued.payload as MediaAsset
-          if (!asset.pendingSync || asset.dataUrl || asset.storagePath || asset.localUri || asset.sourceUri) continue
-        }
-        await repository.removeCloudOutbox(queued.id)
-      }
-    }
-    cursor = pageChanges.at(-1)!.seq
-    onPhase(`保存同步进度（${cursor}）`)
-    report({ message: '正在保存同步进度', detail: `已合并 ${total + pageChanges.length} 项` })
-    await repository.setCloudSyncState({ ...state, cursor })
+    const pageChanges = [...page.changes].sort((a, b) => a.seq - b.seq)
+    const nextCursor = Math.max(cursor, page.lastSeq ?? pageChanges.at(-1)!.seq, page.hasMore ? 0 : page.serverCursor)
+    const nextCount = cursorCount(nextCursor)
+    await applyPointersToLocal(endpoint, token, pageChanges, state, mergeSnapshot, onPhase, report, cursor, total, nextCount)
+    cursor = nextCursor
     total += pageChanges.length
+    onPhase(`保存同步进度（${cursor}）`)
+    report({
+      message: '正在保存同步进度',
+      detail: `已更新 ${total} 条记录与附件索引`,
+      ...(nextCount && { count: nextCount }),
+    })
+    await repository.setCloudSyncState({ ...state, cursor })
     if (!page.hasMore) break
   }
   return { cursor, received: total }
 }
 
+export async function checkCloudSyncStatus(): Promise<CloudSyncStatus | undefined> {
+  try {
+    const state = await repository.getCloudSyncState<CloudState>()
+    const localCursor = state?.cursor ?? 0
+    const { endpoint, token } = await cloudSession()
+    const result = await authenticatedJson<{ serverCursor?: number; hasChanges?: boolean; behindCount?: number }>(
+      endpoint,
+      token,
+      `sync/status?cursor=${localCursor}`,
+    )
+    if (typeof result?.serverCursor !== 'number') return undefined
+    return {
+      localCursor,
+      serverCursor: result.serverCursor,
+      hasChanges: Boolean(result.hasChanges ?? result.serverCursor > localCursor),
+      behindCount: typeof result.behindCount === 'number'
+        ? result.behindCount
+        : Math.max(0, result.serverCursor - localCursor),
+    }
+  } catch {
+    return undefined
+  }
+}
+
 export async function synchronizeCloud(
   mergeSnapshot: (snapshot: LanSyncSnapshot) => Promise<unknown> = (snapshot) => mergeLanSyncSnapshot(snapshot, { fromCloud: true }),
   report: ReportCloudProgress = () => undefined,
+  options: CloudSyncOptions = {},
 ) {
   const browserProfile = getBrowserCloudProfile()
   if (browserProfile && navigator.locks) {
     const key = JSON.stringify([browserProfile.endpoint, browserProfile.username])
     return navigator.locks.request(`carejournal-sync:${key}`, { ifAvailable: true }, (lock) => {
       if (!lock) throw new Error('此档案正在另一个标签页同步')
-      return synchronizeCloudOnce(mergeSnapshot, report)
+      return synchronizeCloudOnce(mergeSnapshot, report, options)
     })
   }
-  return synchronizeCloudOnce(mergeSnapshot, report)
+  return synchronizeCloudOnce(mergeSnapshot, report, options)
 }
 
 async function synchronizeCloudOnce(
   mergeSnapshot: (snapshot: LanSyncSnapshot) => Promise<unknown>,
   report: ReportCloudProgress,
+  options: CloudSyncOptions,
 ) {
   if (!getBrowserCloudProfile() && Capacitor.getPlatform() !== 'android' && !isHarmonyPlatform()) {
     throw new Error('云同步目前支持 Android、鸿蒙和网页版')
@@ -541,11 +1157,39 @@ async function synchronizeCloudOnce(
       state = { ...state, bootstrapped: true }
       await repository.setCloudSyncState(state)
     }
+
     phase = '上传本机变更'
     if (!state.recoveringLegacy) report({ message: '正在检查待上传变更' })
-    const sent = state.recoveringLegacy ? 0 : await pushOutbox(endpoint, token, state.deviceId, report)
-    phase = '拉取云端变更'
-    const pulled = await pullPages(endpoint, token, state, mergeSnapshot, (step) => { phase = step }, report)
+    const initialPush = state.recoveringLegacy
+      ? { sent: 0, skippedAssets: 0, serverCursor: state.cursor, canSkipPull: false }
+      : await pushOutbox(endpoint, token, state.deviceId, state.cursor, report)
+
+    let pulled = { cursor: state.cursor, received: 0 }
+    if (initialPush.canSkipPull) {
+      state = { ...state, cursor: initialPush.serverCursor }
+      await repository.setCloudSyncState(state)
+      pulled = { cursor: state.cursor, received: 0 }
+    } else {
+      phase = '拉取云端变更'
+      if (state.cursor === 0 && !state.recoveringLegacy) {
+        const snapshotResult = await pullSnapshot(endpoint, token, state, mergeSnapshot, (step) => { phase = step }, report)
+        if (snapshotResult) {
+          state = { ...state, cursor: snapshotResult.cursor }
+          if (snapshotResult.headCursor > snapshotResult.cursor) {
+            const delta = await pullPages(endpoint, token, state, mergeSnapshot, (step) => { phase = step }, report)
+            pulled = { cursor: delta.cursor, received: snapshotResult.received + delta.received }
+          } else {
+            pulled = { cursor: snapshotResult.cursor, received: snapshotResult.received }
+          }
+        } else {
+          pulled = await pullPages(endpoint, token, state, mergeSnapshot, (step) => { phase = step }, report)
+        }
+      } else {
+        pulled = await pullPages(endpoint, token, state, mergeSnapshot, (step) => { phase = step }, report)
+      }
+    }
+
+    state = { ...state, cursor: pulled.cursor }
     if (state.recoveringLegacy) {
       const pending = await repository.listCloudOutbox()
       if (pending.some((item) => item.kind === 'asset' && (item.deletedAt || (item.payload as MediaAsset | undefined)?.pendingSync))) {
@@ -554,12 +1198,29 @@ async function synchronizeCloudOnce(
       state = { ...state, cursor: pulled.cursor, recoveringLegacy: false }
       await repository.setCloudSyncState(state)
     }
+
     phase = '提交合并变更'
-    report({ message: '正在检查合并后的待提交变更', detail: `已提交 ${sent} 项，已合并 ${pulled.received} 项` })
-    const mergedSent = await pushOutbox(endpoint, token, state.deviceId, report, sent)
-    phase = '下载 DICOM 原图'
-    const dicom = await cacheReferencedDicom(createCloudAssetSession(session), report)
-    return { sent: sent + mergedSent, received: pulled.received, cursor: pulled.cursor, dicom }
+    report({ message: '正在检查合并后的待提交变更', detail: `已提交 ${initialPush.sent} 项，已合并 ${pulled.received} 项` })
+    const mergedPush = await pushOutbox(endpoint, token, state.deviceId, state.cursor, report, initialPush.sent)
+    if (mergedPush.canSkipPull) {
+      state = { ...state, cursor: mergedPush.serverCursor }
+      await repository.setCloudSyncState(state)
+    }
+
+    const dicom = options.prefetchDicom
+      ? await (async () => {
+        phase = '下载 DICOM 原图'
+        return cacheReferencedDicom(createCloudAssetSession(session), report)
+      })()
+      : { ready: 0, failed: 0 }
+
+    return {
+      sent: initialPush.sent + mergedPush.sent,
+      received: pulled.received,
+      cursor: state.cursor,
+      skippedAssets: initialPush.skippedAssets + mergedPush.skippedAssets,
+      dicom,
+    }
   } catch (error) {
     if (!isHarmonyPlatform()) throw error
     if (error instanceof Error && error.message.startsWith('旧版同步仍有无法核对的素材')) throw error
@@ -572,15 +1233,82 @@ async function synchronizeCloudOnce(
   }
 }
 
+export async function prefetchCloudAssetUrls(
+  assetIds: string[],
+  session: CloudAssetSession = createCloudAssetSession(),
+) {
+  const validIds = [...new Set(assetIds.filter((id) => /^sha256:[a-f0-9]{64}$/.test(id)))]
+  if (!validIds.length) return
+  const { endpoint, token } = await session()
+  if (unsupportedBatchDownloadEndpoints.has(endpoint)) return
+  const missing = validIds.filter((id) => !cachedDownloadTarget(endpoint, id))
+  if (!missing.length) return
+
+  for (let offset = 0; offset < missing.length; offset += DOWNLOAD_URL_BATCH_SIZE) {
+    const chunk = missing.slice(offset, offset + DOWNLOAD_URL_BATCH_SIZE)
+    try {
+      const result = await authenticatedJson<{ urls?: Record<string, BlobDownloadTarget> }>(
+        endpoint,
+        token,
+        'blobs/download-urls',
+        {
+          method: 'POST',
+          body: JSON.stringify({ assetIds: chunk }),
+        },
+      )
+      if (!result || typeof result.urls !== 'object' || result.urls === null) {
+        unsupportedBatchDownloadEndpoints.add(endpoint)
+        return
+      }
+      for (const [assetId, entry] of Object.entries(result.urls)) {
+        if (entry && typeof entry.url === 'string' && entry.url) {
+          rememberDownloadTarget(endpoint, assetId, entry)
+        }
+      }
+    } catch (error) {
+      if (error instanceof CloudHttpError && (error.status === 404 || error.status === 405)) {
+        unsupportedBatchDownloadEndpoints.add(endpoint)
+        return
+      }
+      throw error
+    }
+  }
+}
+
+async function fetchDownloadTarget(endpoint: string, token: string, target: BlobDownloadTarget) {
+  const resolvedUrl = resolveTransferUrl(endpoint, target.url)
+  const baseHeaders = sanitizeTransferHeaders(target.headers)
+  return sendTransferRequest(endpoint, token, resolvedUrl, target.auth, (accessToken) => ({
+    ...(Object.keys(baseHeaders).length > 0 || accessToken
+      ? {
+        headers: {
+          ...baseHeaders,
+          ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+        },
+      }
+      : {}),
+  }))
+}
+
 async function fetchCloudAsset(assetId: string, session: CloudAssetSession) {
   if (!/^sha256:[a-f0-9]{64}$/.test(assetId)) throw new Error('无效的云端素材标识')
   const { endpoint, token } = await session()
-  const result = await authenticatedJson<{ url: string }>(
+  const cached = cachedDownloadTarget(endpoint, assetId)
+  if (cached) {
+    const direct = await fetchDownloadTarget(endpoint, token, cached)
+    if (direct.ok) return direct
+    if (direct.status !== 401 && direct.status !== 403) {
+      throw new Error(`下载云端影像失败（HTTP ${direct.status}）`)
+    }
+    blobDownloadTargetCache.delete(`${endpoint}\n${assetId}`)
+  }
+  const result = await authenticatedJson<BlobDownloadTarget>(
     endpoint,
     token,
     `blobs/${encodeURIComponent(assetId)}`,
   )
-  const response = await fetchHarmonyCloud(result.url)
+  rememberDownloadTarget(endpoint, assetId, result)
+  const response = await fetchDownloadTarget(endpoint, token, result)
   if (!response.ok) throw new Error(`下载云端影像失败（HTTP ${response.status}）`)
   return response
 }
@@ -636,7 +1364,11 @@ function dicomBlob(dataUrl: string) {
 
 const dicomDownloads = new Map<string, Promise<{ blob: Blob; cached: boolean }>>()
 
-async function resolveDicom(image: StoredImage, session: CloudAssetSession) {
+async function resolveDicom(
+  image: StoredImage,
+  session: CloudAssetSession,
+  onRemoteMiss?: () => Promise<void>,
+) {
   const local = await localAsset(image)
   if (local) return { blob: dicomBlob(local.dataUrl), cached: true }
   const id = image.assetId
@@ -650,6 +1382,7 @@ async function resolveDicom(image: StoredImage, session: CloudAssetSession) {
     const stored = await localAsset(asset)
     if (stored) return { blob: dicomBlob(stored.dataUrl), cached: true }
     if (!asset) throw new Error('本地找不到对应的影像记录')
+    await onRemoteMiss?.()
     const response = await fetchCloudAsset(id, session)
     const bytes = await response.arrayBuffer()
     if (!bytes.byteLength) throw new Error('云端影像文件为空')
@@ -659,7 +1392,7 @@ async function resolveDicom(image: StoredImage, session: CloudAssetSession) {
       else await repository.cacheDicomFile(id, bytes)
       return { blob, cached: true }
     } catch {
-      // Bytes can still be viewed when storage is full; manual sync reports the cache miss.
+      // Bytes can still be viewed when storage is full; manual cache reports the cache miss.
       return { blob, cached: false }
     }
   })().finally(() => dicomDownloads.delete(id))
@@ -667,36 +1400,65 @@ async function resolveDicom(image: StoredImage, session: CloudAssetSession) {
   return work
 }
 
-export async function readDicomBytes(image: StoredImage, session: CloudAssetSession) {
-  return (await resolveDicom(image, session)).blob
+export async function readDicomBytes(
+  image: StoredImage,
+  session: CloudAssetSession,
+  onRemoteMiss?: () => Promise<void>,
+) {
+  return (await resolveDicom(image, session, onRemoteMiss)).blob
 }
 
-async function cacheReferencedDicom(session: CloudAssetSession, report: ReportCloudProgress) {
-  const records = await repository.list<ExamRecord>('record')
+async function cacheDicomList(
+  images: StoredImage[],
+  session: CloudAssetSession,
+  report: ReportCloudProgress,
+) {
   const unique = new Map<string, StoredImage>()
-  for (const { images } of records) {
-    for (const image of images) {
-      if (image.assetId && isDicomImage(image)) unique.set(image.assetId, image)
-    }
+  for (const image of images) {
+    if (image.assetId && isDicomImage(image)) unique.set(image.assetId, image)
   }
-  const images = [...unique.values()]
+  const items = [...unique.values()]
+  if (!items.length) return { ready: 0, failed: 0 }
+
+  let prefetched: Promise<void> | undefined
+  const ensurePrefetched = () => {
+    prefetched ??= prefetchCloudAssetUrls(
+      items.map((image) => image.assetId!).filter(Boolean),
+      session,
+    ).catch(() => undefined)
+    return prefetched
+  }
+
   let next = 0
   let ready = 0
   let failed = 0
   const update = () => report({
-    message: '正在同步 DICOM 原图',
+    message: '正在缓存 DICOM 原图',
     detail: `离线可用 ${ready} 张${failed ? `，未缓存 ${failed} 张` : ''}`,
-    count: { done: ready + failed, total: images.length },
+    count: { done: ready + failed, total: items.length },
   })
-  if (images.length) update()
-  await Promise.all(Array.from({ length: Math.min(DICOM_READ_CONCURRENCY, images.length) }, async () => {
-    while (next < images.length) {
-      const image = images[next++]
-      const result = await resolveDicom(image, session).catch(() => undefined)
+  update()
+  await Promise.all(Array.from({ length: Math.min(DICOM_READ_CONCURRENCY, items.length) }, async () => {
+    while (next < items.length) {
+      const image = items[next++]
+      const result = await resolveDicom(image, session, ensurePrefetched).catch(() => undefined)
       if (result?.cached) ready += 1
       else failed += 1
       update()
     }
   }))
   return { ready, failed }
+}
+
+async function cacheReferencedDicom(session: CloudAssetSession, report: ReportCloudProgress) {
+  const records = await repository.list<ExamRecord>('record')
+  return cacheDicomList(records.flatMap((record) => record.images), session, report)
+}
+
+export async function cacheExamDicom(images: StoredImage[], report: ReportCloudProgress = () => undefined) {
+  return cacheDicomList(images, createCloudAssetSession(), report)
+}
+
+export async function cacheAllReferencedDicom(report: ReportCloudProgress = () => undefined) {
+  return cacheReferencedDicom(createCloudAssetSession(), report)
 }

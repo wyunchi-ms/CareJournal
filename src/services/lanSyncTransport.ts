@@ -49,11 +49,30 @@ function unsupportedPlatform(): never {
 class LanSyncTransport {
   private peerListeners = new Set<(peers: LanPeer[]) => void>()
   private requestListeners = new Set<(request: IncomingLanRequest) => void>()
+  private activeListeners = new Set<(active: boolean) => void>()
   private nativeHandles: PluginListenerHandle[] = []
   private tauriUnlisteners: Array<() => void> = []
   private pollTimer: number | undefined
   private active = false
+  private running = false
   private removeHarmonyListener?: () => void
+
+  isActive() {
+    return this.running
+  }
+
+  onActiveChange(listener: (active: boolean) => void) {
+    this.activeListeners.add(listener)
+    return () => {
+      this.activeListeners.delete(listener)
+    }
+  }
+
+  private emitActive(next: boolean) {
+    if (this.running === next) return
+    this.running = next
+    this.activeListeners.forEach((listener) => listener(next))
+  }
 
   async start(alias: string, publicKey: string): Promise<LanServiceInfo> {
     if (this.active) await this.stop()
@@ -73,6 +92,7 @@ class LanSyncTransport {
         const info = parseHarmonyResult<LanServiceInfo>(await getHarmonyBridge().lanStart(alias, publicKey))
         this.pollTimer = window.setInterval(() => void this.pollNative(), 1500)
         await this.refresh()
+        this.emitActive(true)
         return info
       } catch (error) {
         if (this.pollTimer !== undefined) window.clearInterval(this.pollTimer)
@@ -81,6 +101,7 @@ class LanSyncTransport {
         this.removeHarmonyListener?.()
         this.removeHarmonyListener = undefined
         this.active = false
+        this.emitActive(false)
         throw error
       }
     }
@@ -99,6 +120,7 @@ class LanSyncTransport {
         const info = await NativeLanSync.start({ alias, publicKey })
         this.pollTimer = window.setInterval(() => void this.pollNative(), 1500)
         await this.refresh()
+        this.emitActive(true)
         return info
       } catch (error) {
         if (this.pollTimer !== undefined) window.clearInterval(this.pollTimer)
@@ -107,6 +129,7 @@ class LanSyncTransport {
         await Promise.all(this.nativeHandles.map((handle) => handle.remove().catch(() => undefined)))
         this.nativeHandles = []
         this.active = false
+        this.emitActive(false)
         throw error
       }
     }
@@ -129,6 +152,7 @@ class LanSyncTransport {
         const info = await tauriInvoke<LanServiceInfo>('desktop_lan_start', { alias, publicKey })
         this.pollTimer = window.setInterval(() => void this.pollNative(), 1500)
         await this.refresh()
+        this.emitActive(true)
         return info
       } catch (error) {
         if (this.pollTimer !== undefined) window.clearInterval(this.pollTimer)
@@ -137,16 +161,19 @@ class LanSyncTransport {
         await Promise.all(this.tauriUnlisteners.map((fn) => Promise.resolve().then(() => fn()).catch(() => undefined)))
         this.tauriUnlisteners = []
         this.active = false
+        this.emitActive(false)
         throw error
       }
     }
 
     this.active = false
+    this.emitActive(false)
     return unsupportedPlatform()
   }
 
   async stop() {
     this.active = false
+    this.emitActive(false)
     if (this.pollTimer !== undefined) window.clearInterval(this.pollTimer)
     this.pollTimer = undefined
     if (isHarmonyPlatform()) {

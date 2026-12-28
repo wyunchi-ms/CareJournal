@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>检查档案 | CareJournal</title>
+  <link rel="stylesheet" href="/api/v1/records.css">
+  <script type="module" src="/api/v1/records.js"></script>
+</head>
+<body id="top">
+  <header class="masthead">
+    <div class="frame bar">
+      <a class="brand" href="#top"><span class="mark" aria-hidden="true">CJ</span>CareJournal</a>
+      <span class="session-label" id="session-label">个人云档案</span>
+      <button id="leave" class="quiet" type="button" hidden>退出</button>
+    </div>
+  </header>
+  <main class="frame">
+    <div class="intro">
+      <h1>检查档案</h1>
+      <p>按检查日期、医院或影像类型查找已同步的记录。</p>
+    </div>
+
+    <section id="entry" class="entry" aria-labelledby="entry-title">
+      <h2 id="entry-title">登录个人服务器</h2>
+      <p>使用手机「云同步」中配置的账号。网页不会保存密码。</p>
+      <form id="login" method="post">
+        <label>用户名<input name="username" autocomplete="username" required></label>
+        <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+        <p id="login-error" class="error" role="alert" hidden></p>
+        <button type="submit">登录</button>
+      </form>
+      <div class="demo-link"><button id="demo" class="quiet" type="button">查看演示</button><span>仅使用虚构记录</span></div>
+    </section>
+
+    <div id="workspace" class="workspace" hidden>
+      <aside class="filters" aria-labelledby="filters-title">
+        <h2 id="filters-title">筛选条件</h2>
+        <form id="filters">
+          <label>关键词<input name="keyword" maxlength="200" placeholder="报告名称、医院或指标"></label>
+          <div class="date-fields">
+            <label>起始日期<input type="date" name="from"></label>
+            <label>结束日期<input type="date" name="to"></label>
+          </div>
+          <label>影像类型<select name="modality">
+            <option value="">不限</option><option value="MRI">磁共振（MRI）</option>
+            <option value="CT">CT</option><option value="US">超声</option>
+            <option value="XR">X 线</option><option value="PET">PET / PET-CT</option><option value="SPECT">SPECT</option>
+          </select></label>
+          <details>
+            <summary>更多条件</summary>
+            <div class="more-fields">
+              <label>医院<input name="hospital" maxlength="200" placeholder="完整医院名称"></label>
+              <label>科室<input name="department" maxlength="200" placeholder="完整科室名称"></label>
+              <label>报告类型<input name="type" maxlength="200" placeholder="例如：血常规"></label>
+              <label>附件<select name="hasAttachment"><option value="">不限</option><option value="true">有附件</option><option value="false">无附件</option></select></label>
+              <label>DICOM 原件<select name="hasDicom"><option value="">不限</option><option value="true">有 DICOM</option><option value="false">无 DICOM</option></select></label>
+            </div>
+          </details>
+          <div class="actions"><button type="submit">查询</button><button type="reset" class="quiet">清除</button></div>
+        </form>
+      </aside>
+      <section class="results" aria-labelledby="results-title">
+        <div class="results-head"><h2 id="results-title">检查记录</h2><span>按检查日期从新到旧</span></div>
+        <p id="query-status" role="status" aria-live="polite"></p>
+        <p id="query-error" class="error" role="alert" hidden></p>
+        <ul id="records" class="records" aria-label="查询结果"></ul>
+        <button class="quiet next" id="next" type="button" hidden>加载更多</button>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

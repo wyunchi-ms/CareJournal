@@ -3,11 +3,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { browserDatabaseName, browserProfiles, lockBrowserCloud, openBrowserProfile, rememberBrowserProfile, verifyBrowserCloud } from '../services/browserCloudProfile'
 import { clearRememberedBrowserLogin, readRememberedBrowserPassword, readRememberedBrowserProfile, saveRememberedBrowserLogin } from '../services/rememberedBrowserLogin'
 import { LocalRepository, repository } from '../db/repository'
-import { createCloudAssetSession, readDicomBytes, synchronizeCloud } from '../services/cloudSync'
+import {
+  cacheAllReferencedDicom,
+  clearCloudSessionCache,
+  createCloudAssetSession,
+  readDicomBytes,
+  synchronizeCloud,
+} from '../services/cloudSync'
 import type { StoredImage } from '../types'
 
 afterEach(() => {
   localStorage.clear()
+  clearCloudSessionCache()
   vi.unstubAllGlobals()
 })
 
@@ -51,7 +58,7 @@ describe('browser cloud profiles', () => {
     expect(await readRememberedBrowserPassword(profile)).toBeUndefined()
   })
 
-  it('caches previously synced DICOM originals, retries only missing files, and reopens them offline', async () => {
+  it('keeps default cloud sync fast without downloading DICOMs, and caches originals on demand or via explicit offline cache using batch SAS URLs', async () => {
     vi.stubGlobal('crypto', webcrypto)
     const profile = { endpoint: 'https://clinic.example', username: 'dicom-cache' }
     await openBrowserProfile(profile, { value: 'test-token', expiresAt: Date.now() + 60_000 })
@@ -63,8 +70,17 @@ describe('browser cloud profiles', () => {
     const originals = vi.fn(async (url: string) => new Response('DICM', {
       status: url.endsWith(second.assetId!) && fail ? 503 : 200,
     }))
-    const fetch = vi.fn(async (url: string) => {
+    const batchUrls = vi.fn()
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.includes('/sync?')) return Response.json({ changes: [], serverCursor: 8, hasMore: false })
+      if (url.endsWith('/blobs/download-urls')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { assetIds: string[] }
+        batchUrls(body.assetIds)
+        return Response.json({
+          urls: Object.fromEntries(body.assetIds.map((id) => [id, { url: `${profile.endpoint}/raw/${id}`, expiresAt: new Date(Date.now() + 60 * 60_000).toISOString() }])),
+          missing: [],
+        })
+      }
       if (url.includes('/blobs/')) return Response.json({ url: `${profile.endpoint}/raw/${decodeURIComponent(url.split('/').pop()!)}` })
       return originals(url)
     })
@@ -74,10 +90,14 @@ describe('browser cloud profiles', () => {
     await repository.put('asset', second.assetId!, { ...second, id: second.assetId, pendingSync: true })
     await repository.put('record', 'dicom-record', { images: [first, second, first] })
 
-    await expect(synchronizeCloud()).resolves.toMatchObject({ cursor: 8, dicom: { ready: 1, failed: 1 } })
+    await expect(synchronizeCloud()).resolves.toMatchObject({ cursor: 8, dicom: { ready: 0, failed: 0 } })
+    expect(originals).not.toHaveBeenCalled()
+
+    await expect(cacheAllReferencedDicom()).resolves.toEqual({ ready: 1, failed: 1 })
+    expect(batchUrls).toHaveBeenCalledTimes(1)
     expect(originals).toHaveBeenCalledTimes(2)
     fail = false
-    await expect(synchronizeCloud()).resolves.toMatchObject({ cursor: 8, dicom: { ready: 2, failed: 0 } })
+    await expect(cacheAllReferencedDicom()).resolves.toEqual({ ready: 2, failed: 0 })
     expect(originals).toHaveBeenCalledTimes(3)
     expect(originals.mock.calls[2][0]).toContain(second.assetId)
     expect(await repository.get('asset', first.assetId!)).toMatchObject({ dataUrl: '' })

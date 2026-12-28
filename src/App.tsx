@@ -17,6 +17,7 @@ import { PrivacyPage } from './pages/PrivacyPage'
 import { addHarmonyEventListener, getHarmonyBridge, isHarmonyPlatform } from './platform/harmonyBridge'
 import { LocaleSetup } from './components/LocaleSetup'
 import { getBrowserCloudProfile } from './services/browserCloudProfile'
+import { installMobileKeyboardTracking } from './utils/mobileKeyboard'
 
 const navItems = [
   { path: '/chemotherapy-templates', label: '方案', icon: ClipboardList },
@@ -115,6 +116,8 @@ export default function App({ lanSyncPanel }: { lanSyncPanel?: ReactNode }) {
   useEffect(() => {
     document.documentElement.lang = preferences.locale.language
   }, [preferences.locale.language])
+
+  useEffect(() => installMobileKeyboardTracking(), [])
 
   useEffect(() => {
     if (getBrowserCloudProfile() || import.meta.env.VITE_CAREJOURNAL_BROWSER === '1') return
@@ -223,7 +226,7 @@ export default function App({ lanSyncPanel }: { lanSyncPanel?: ReactNode }) {
             <Route path="*" element={<Navigate to="/calendar" replace />} />
           </Routes>
         </div>
-        {lanSyncPanel && <div className={`global-lan-panel${location.pathname === '/settings' ? '' : ' hidden'}`}>
+        {lanSyncPanel && <div className={`global-lan-panel${location.pathname === '/settings' && !preferences.cloudSyncEnabled ? '' : ' hidden'}`}>
           {lanSyncPanel}
         </div>}
       </main>

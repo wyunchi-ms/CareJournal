@@ -1,52 +1,39 @@
-import { createHash, createHmac, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHmac, scryptSync, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { app, type HttpRequest, type HttpResponseInit, type InvocationContext } from '@azure/functions'
-import { TableClient, type TransactionAction } from '@azure/data-tables'
+import { TableClient } from '@azure/data-tables'
 import { DefaultAzureCredential } from '@azure/identity'
 import { BlobServiceClient, BlobSASPermissions, generateBlobSASQueryParameters, SASProtocol } from '@azure/storage-blob'
 import { parseRecordQuery, RecordIndex } from '../recordIndex.js'
+import {
+  ASSET_ID_PATTERN,
+  entityBlobName,
+  getSyncStatus,
+  isStatus,
+  isValidChange,
+  KEY_PATTERN,
+  MAX_BATCH_DOWNLOAD_ASSETS,
+  MAX_BATCH_UPLOAD_ASSETS,
+  MAX_JSON_BYTES,
+  MAX_PUSH_BATCH,
+  MIME_TYPE_PATTERN,
+  prepareBatchDownloadUrls,
+  prepareBatchUploadUrls,
+  pullJournalChanges,
+  pullSnapshotPage,
+  pushChangeBatch,
+  READ_SAS_LIFETIME_MINUTES,
+  SERVER_CAPABILITIES,
+  sha256Hex,
+  SNAPSHOT_CURSOR_PATTERN,
+  SYNC_KINDS,
+  WRITE_SAS_LIFETIME_MINUTES,
+  type SyncStorageAdapter,
+} from '../syncCore.js'
 
 const partition = 'carejournal'
-const kinds = new Set(['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset'])
-const keyPattern = /^[a-zA-Z0-9:_-]{1,220}$/
-const maxJsonBytes = 2 * 1024 * 1024
 const tokenHours = Math.max(1, Math.min(24 * 30, Number(process.env.SYNC_TOKEN_HOURS) || 12))
 const failedLogins = new Map<string, { count: number; blockedUntil: number }>()
-
-type SyncChange = {
-  opId: string
-  id: string
-  kind: string
-  updatedAt: string
-  deletedAt?: string
-  payload?: unknown
-}
-
-type JournalRow = {
-  partitionKey: string
-  rowKey: string
-  seq: number
-  opId: string
-  kind: string
-  id: string
-  deleted: boolean
-  updatedAt: string
-  blobName?: string
-  etag?: string
-}
-
-type CurrentRow = {
-  partitionKey: string
-  rowKey: string
-  kind: string
-  id: string
-  seq: number
-  deleted: boolean
-  updatedAt: string
-  blobName?: string
-}
-
-type ChangePointer = Omit<JournalRow, 'partitionKey' | 'rowKey' | 'opId' | 'etag'>
 
 let credential: DefaultAzureCredential | undefined
 let tables: TableClient | undefined
@@ -55,10 +42,7 @@ let recordIndex: RecordIndex | undefined
 let initialized: Promise<void> | undefined
 let delegationKey: Awaited<ReturnType<BlobServiceClient['getUserDelegationKey']>> | undefined
 let delegationKeyExpiresAt = 0
-
-function hash(value: string) {
-  return createHash('sha256').update(value).digest('hex')
-}
+let delegationKeyPending: Promise<Awaited<ReturnType<BlobServiceClient['getUserDelegationKey']>>> | undefined
 
 function configuration(name: string) {
   const value = process.env[name]?.trim()
@@ -86,16 +70,20 @@ function storageClients() {
   return { tables, blobs, credential }
 }
 
+function containerClient() {
+  const { blobs } = storageClients()
+  return blobs.getContainerClient(process.env.SYNC_BLOB_CONTAINER?.trim() || 'carejournal')
+}
+
 async function ensureInitialized() {
   if (!initialized) {
     initialized = (async () => {
-      const { tables, blobs } = storageClients()
+      const { tables } = storageClients()
       await Promise.all([
         tables.createTable().catch((error: unknown) => {
           if (!isStatus(error, 409)) throw error
         }),
-        blobs.getContainerClient(process.env.SYNC_BLOB_CONTAINER?.trim() || 'carejournal')
-          .createIfNotExists(),
+        containerClient().createIfNotExists(),
       ])
     })()
   }
@@ -105,10 +93,6 @@ async function ensureInitialized() {
     initialized = undefined
     throw error
   }
-}
-
-function isStatus(error: unknown, status: number) {
-  return Boolean(error && typeof error === 'object' && 'statusCode' in error && error.statusCode === status)
 }
 
 function corsHeaders(request: HttpRequest): Record<string, string> {
@@ -138,9 +122,9 @@ function respond(request: HttpRequest, status: number, jsonBody: unknown): HttpR
 
 async function jsonBody<T>(request: HttpRequest): Promise<T> {
   const length = Number(request.headers.get('content-length') ?? 0)
-  if (length > maxJsonBytes) throw new RangeError('Request body is too large')
+  if (length > MAX_JSON_BYTES) throw new RangeError('Request body is too large')
   const body = await request.text()
-  if (Buffer.byteLength(body) > maxJsonBytes) throw new RangeError('Request body is too large')
+  if (Buffer.byteLength(body) > MAX_JSON_BYTES) throw new RangeError('Request body is too large')
   return JSON.parse(body) as T
 }
 
@@ -178,35 +162,17 @@ function verifyToken(request: HttpRequest) {
   }
 }
 
-function isValidChange(value: unknown): value is SyncChange {
-  if (!value || typeof value !== 'object') return false
-  const change = value as Partial<SyncChange>
-  return typeof change.opId === 'string'
-    && keyPattern.test(change.opId)
-    && typeof change.id === 'string'
-    && keyPattern.test(change.id)
-    && typeof change.kind === 'string'
-    && kinds.has(change.kind)
-    && typeof change.updatedAt === 'string'
-    && Number.isFinite(Date.parse(change.updatedAt))
-    && (change.deletedAt === undefined || (typeof change.deletedAt === 'string' && Number.isFinite(Date.parse(change.deletedAt))))
-    && (change.deletedAt !== undefined || (change.payload !== undefined && typeof change.payload === 'object'))
-}
-
-function entityBlobName(kind: string, id: string, digest: string) {
-  return `entities/${kind}/${hash(id)}/${digest}.json`
-}
-
 async function storePayload(kind: string, id: string, payload: unknown) {
   const json = JSON.stringify(payload)
-  if (Buffer.byteLength(json) > maxJsonBytes) throw new RangeError('A record exceeds the cloud sync size limit')
-  const digest = hash(json)
+  if (Buffer.byteLength(json) > MAX_JSON_BYTES) throw new RangeError('A record exceeds the cloud sync size limit')
+  const digest = sha256Hex(json)
   const blobName = entityBlobName(kind, id, digest)
-  const { blobs } = storageClients()
-  const container = blobs.getContainerClient(process.env.SYNC_BLOB_CONTAINER?.trim() || 'carejournal')
-  const blob = container.getBlockBlobClient(blobName)
+  const blob = containerClient().getBlockBlobClient(blobName)
   await blob.uploadData(Buffer.from(json), {
-    blobHTTPHeaders: { blobContentType: 'application/json; charset=utf-8' },
+    blobHTTPHeaders: {
+      blobContentType: 'application/json; charset=utf-8',
+      blobCacheControl: 'private, max-age=31536000, immutable',
+    },
     conditions: { ifNoneMatch: '*' },
   }).catch((error: unknown) => {
     if (!isStatus(error, 412)) throw error
@@ -214,112 +180,91 @@ async function storePayload(kind: string, id: string, payload: unknown) {
   return blobName
 }
 
-async function appendChange(deviceId: string, change: SyncChange, context: InvocationContext) {
-  const { tables } = storageClients()
-  const opKey = `operation:${hash(`${deviceId}:${change.opId}`)}`
-  const existing = await tables.getEntity<{ seq: number }>(partition, opKey).catch((error: unknown) => {
+async function readPayloadBlob(blobName: string) {
+  try {
+    const buffer = await containerClient().getBlobClient(blobName).downloadToBuffer()
+    return { text: buffer.toString('utf8'), byteLength: buffer.byteLength }
+  } catch (error) {
     if (isStatus(error, 404)) return undefined
     throw error
-  })
-  if (existing) return existing.seq
-
-  const blobName = change.deletedAt ? undefined : await storePayload(change.kind, change.id, change.payload)
-  const currentKey = `entity:${hash(`${change.kind}:${change.id}`)}`
-  const current = await tables.getEntity<CurrentRow>(partition, currentKey).catch((error: unknown) => {
-    if (isStatus(error, 404)) return undefined
-    throw error
-  })
-
-  if (current
-    && current.kind === change.kind
-    && current.id === change.id
-    && current.deleted === Boolean(change.deletedAt)
-    && current.blobName === blobName) {
-    const operation = { partitionKey: partition, rowKey: opKey, seq: current.seq }
-    await tables.createEntity(operation).catch(async (error: unknown) => {
-      if (!isStatus(error, 409)) throw error
-    })
-    return current.seq
   }
+}
 
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    const head = await tables.getEntity<{ value: number }>(partition, 'head').catch((error: unknown) => {
-      if (isStatus(error, 404)) return undefined
-      throw error
+async function ensureDelegationKey() {
+  const { blobs } = storageClients()
+  const now = Date.now()
+  if (delegationKey && delegationKeyExpiresAt >= now + 5 * 60 * 1000) return delegationKey
+  if (!delegationKeyPending) {
+    const expiresAt = now + 70 * 60 * 1000
+    delegationKeyPending = blobs.getUserDelegationKey(
+      new Date(now - 5 * 60 * 1000),
+      new Date(expiresAt),
+    ).then((key) => {
+      delegationKey = key
+      delegationKeyExpiresAt = expiresAt
+      return key
+    }).finally(() => {
+      delegationKeyPending = undefined
     })
-    const seq = (head?.value ?? 0) + 1
-    const currentEntity: CurrentRow = {
-      partitionKey: partition,
-      rowKey: currentKey,
-      kind: change.kind,
-      id: change.id,
-      seq,
-      deleted: Boolean(change.deletedAt),
-      updatedAt: change.deletedAt ?? change.updatedAt,
-      ...(blobName ? { blobName } : {}),
-    }
-    const journalEntity: JournalRow = {
-      partitionKey: partition,
-      rowKey: `change:${String(seq).padStart(20, '0')}`,
-      seq,
-      opId: change.opId,
-      kind: change.kind,
-      id: change.id,
-      deleted: Boolean(change.deletedAt),
-      updatedAt: currentEntity.updatedAt,
-      ...(blobName ? { blobName } : {}),
-    }
-    const actions: TransactionAction[] = [
-      head
-        ? ['update', { partitionKey: partition, rowKey: 'head', value: seq }, 'Replace', { etag: head.etag }]
-        : ['create', { partitionKey: partition, rowKey: 'head', value: seq }],
-      current
-        ? ['upsert', currentEntity, 'Replace']
-        : ['create', currentEntity],
-      ['create', journalEntity],
-      ['create', { partitionKey: partition, rowKey: opKey, seq }],
-    ]
-    try {
-      await tables.submitTransaction(actions)
-      context.log(`Committed cloud sync change ${seq}`)
-      return seq
-    } catch (error) {
-      if (isStatus(error, 409) || isStatus(error, 412)) {
-        const committed = await tables.getEntity<{ seq: number }>(partition, opKey).catch((lookupError: unknown) => {
-          if (isStatus(lookupError, 404)) return undefined
-          throw lookupError
-        })
-        if (committed) return committed.seq
-        if (attempt < 7) continue
-      }
-      throw error
-    }
   }
-  throw new Error('Unable to allocate a sync sequence after concurrent updates')
+  return delegationKeyPending
 }
 
 async function createBlobSas(blobName: string, permissions: 'r' | 'cw') {
   const { blobs } = storageClients()
-  const container = blobs.getContainerClient(process.env.SYNC_BLOB_CONTAINER?.trim() || 'carejournal')
+  const container = containerClient()
   const blob = container.getBlockBlobClient(blobName)
-  const now = new Date()
-  if (!delegationKey || delegationKeyExpiresAt < now.getTime() + 5 * 60 * 1000) {
-    delegationKeyExpiresAt = now.getTime() + 65 * 60 * 1000
-    delegationKey = await blobs.getUserDelegationKey(
-      new Date(now.getTime() - 5 * 60 * 1000),
-      new Date(delegationKeyExpiresAt),
-    )
-  }
-  const lifetime = permissions === 'cw' ? 60 : 10
+  const key = await ensureDelegationKey()
+  const now = Date.now()
+  const lifetime = permissions === 'cw' ? WRITE_SAS_LIFETIME_MINUTES : READ_SAS_LIFETIME_MINUTES
+  const expiresOn = new Date(now + lifetime * 60 * 1000)
   const sas = generateBlobSASQueryParameters({
     containerName: container.containerName,
     blobName,
     permissions: BlobSASPermissions.parse(permissions),
-    startsOn: new Date(now.getTime() - 60 * 1000),
-    expiresOn: new Date(now.getTime() + lifetime * 60 * 1000),
+    startsOn: new Date(now - 60 * 1000),
+    expiresOn,
     protocol: SASProtocol.Https,
-  }, delegationKey, blobs.accountName).toString()
-  return `${blob.url}?${sas}`
+  }, key, blobs.accountName).toString()
+  return {
+    url: `${blob.url}?${sas}`,
+    expiresAt: expiresOn.toISOString(),
+    auth: 'none' as const,
+    ...(permissions === 'cw' ? { uploadMode: 'azure-block' as const } : {}),
+  }
+}
+
+function createStorageAdapter(context?: InvocationContext): SyncStorageAdapter {
+  const { tables } = storageClients()
+  const container = containerClient()
+  return {
+    tables,
+    partition,
+    storePayload,
+    readPayload: readPayloadBlob,
+    createReadUrl: (blobName) => createBlobSas(blobName, 'r'),
+    createWriteUrl: (blobName) => createBlobSas(blobName, 'cw'),
+    blobExists: (blobName) => container.getBlockBlobClient(blobName).exists(),
+    blobProperties: async (blobName) => {
+      try {
+        const props = await container.getBlockBlobClient(blobName).getProperties()
+        return {
+          ...(typeof props.contentLength === 'number' ? { size: props.contentLength } : {}),
+          ...(typeof props.contentType === 'string' && props.contentType ? { mimeType: props.contentType } : {}),
+        }
+      } catch (error) {
+        if (isStatus(error, 404)) return undefined
+        throw error
+      }
+    },
+    ...(context ? { log: (message: string) => context.log(message) } : {}),
+  }
+}
+
+function queryBool(request: HttpRequest, name: string, fallback: boolean) {
+  const raw = request.query.get(name)
+  if (raw === null || raw === '') return fallback
+  return raw === '1' || raw.toLowerCase() === 'true'
 }
 
 async function login(request: HttpRequest) {
@@ -340,94 +285,165 @@ async function login(request: HttpRequest) {
     return respond(request, 401, { error: '用户名或密码不正确' })
   }
   failedLogins.delete(remote)
+  const expiresIn = tokenHours * 3600
+  const exp = Math.floor(now / 1000) + expiresIn
   return respond(request, 200, {
-    token: signToken({ sub: username, exp: Math.floor(now / 1000) + tokenHours * 3600 }),
-    expiresIn: tokenHours * 3600,
+    token: signToken({ sub: username, exp }),
+    expiresIn,
+    expiresAt: new Date(exp * 1000).toISOString(),
+    capabilities: SERVER_CAPABILITIES,
   })
 }
 
+async function syncStatus(request: HttpRequest) {
+  const cursorValue = Number(request.query.get('cursor') ?? 0)
+  if (!Number.isSafeInteger(cursorValue) || cursorValue < 0) return respond(request, 400, { error: '无效的同步游标' })
+  return respond(request, 200, await getSyncStatus(createStorageAdapter(), cursorValue))
+}
+
 async function pull(request: HttpRequest) {
-  const { tables } = storageClients()
   const cursorValue = Number(request.query.get('cursor') ?? 0)
   if (!Number.isSafeInteger(cursorValue) || cursorValue < 0) return respond(request, 400, { error: '无效的同步游标' })
   const limitValue = Number(request.query.get('limit') ?? 200)
   const limit = Number.isSafeInteger(limitValue) ? Math.min(500, Math.max(1, limitValue)) : 200
-  const entries = tables.listEntities<JournalRow>({
-    queryOptions: {
-      filter: `PartitionKey eq '${partition}' and RowKey ge 'change:${String(cursorValue + 1).padStart(20, '0')}'`,
-    },
-  })
-  const changes: Array<ChangePointer & { payloadUrl?: string }> = []
-  for await (const entity of entries) {
-    if (!entity.rowKey?.startsWith('change:')) continue
-    const change: JournalRow = {
-      partitionKey: entity.partitionKey,
-      rowKey: entity.rowKey,
-      seq: Number(entity.seq),
-      opId: String(entity.opId),
-      kind: String(entity.kind),
-      id: String(entity.id),
-      deleted: Boolean(entity.deleted),
-      updatedAt: String(entity.updatedAt),
-      ...(typeof entity.blobName === 'string' ? { blobName: entity.blobName } : {}),
-    }
-    const pointer: ChangePointer = {
-      seq: change.seq,
-      kind: change.kind,
-      id: change.id,
-      deleted: change.deleted,
-      updatedAt: change.updatedAt,
-      ...(change.blobName ? { blobName: change.blobName } : {}),
-    }
-    changes.push({
-      ...pointer,
-      ...(change.blobName ? { payloadUrl: await createBlobSas(change.blobName, 'r') } : {}),
-    })
-    if (changes.length >= limit) break
+  const includePayload = queryBool(request, 'includePayload', false)
+  const compact = queryBool(request, 'compact', false)
+  const excludeDeviceIdRaw = request.query.get('excludeDeviceId')?.trim()
+  if (excludeDeviceIdRaw && !KEY_PATTERN.test(excludeDeviceIdRaw)) {
+    return respond(request, 400, { error: '无效的设备标识' })
   }
-  const head = await tables.getEntity<{ value: number }>(partition, 'head').catch((error: unknown) => {
-    if (isStatus(error, 404)) return undefined
-    throw error
-  })
-  return respond(request, 200, { changes, serverCursor: head?.value ?? 0, hasMore: changes.length === limit })
+  return respond(request, 200, await pullJournalChanges(createStorageAdapter(), {
+    cursor: cursorValue,
+    limit,
+    includePayload,
+    compact,
+    ...(excludeDeviceIdRaw ? { excludeDeviceId: excludeDeviceIdRaw } : {}),
+  }))
+}
+
+async function snapshot(request: HttpRequest) {
+  const cursorToken = request.query.get('cursorToken')?.trim() || undefined
+  if (cursorToken && !SNAPSHOT_CURSOR_PATTERN.test(cursorToken)) {
+    return respond(request, 400, { error: '无效的快照分页游标' })
+  }
+  const limitValue = Number(request.query.get('limit') ?? 200)
+  const limit = Number.isSafeInteger(limitValue) ? Math.min(500, Math.max(1, limitValue)) : 200
+  const includePayload = queryBool(request, 'includePayload', true)
+  const includeDeleted = queryBool(request, 'includeDeleted', false)
+  const kindsParam = request.query.get('kinds')?.trim()
+  let kinds: Set<string> | undefined
+  if (kindsParam) {
+    const requested = kindsParam.split(',').map((item) => item.trim()).filter(Boolean)
+    if (!requested.length || requested.some((item) => !SYNC_KINDS.has(item))) {
+      return respond(request, 400, { error: '无效的数据类型筛选' })
+    }
+    kinds = new Set(requested)
+  }
+  return respond(request, 200, await pullSnapshotPage(createStorageAdapter(), {
+    cursorToken,
+    limit,
+    includePayload,
+    includeDeleted,
+    kinds,
+  }))
 }
 
 async function uploadSas(request: HttpRequest) {
   const body = await jsonBody<{ assetId?: string; mimeType?: string }>(request)
   const assetId = body.assetId ?? ''
   const mimeType = body.mimeType ?? ''
-  const match = /^sha256:([a-f0-9]{64})$/.exec(assetId)
-  if (!match || !/^[a-zA-Z0-9.+-]{1,127}\/[a-zA-Z0-9.+-]{1,127}$/.test(mimeType)) {
+  const match = ASSET_ID_PATTERN.exec(assetId)
+  if (!match || !MIME_TYPE_PATTERN.test(mimeType)) {
     return respond(request, 400, { error: '无效的素材标识或 MIME 类型' })
   }
   const blobName = `assets/${match[1]}`
-  return respond(request, 200, { url: await createBlobSas(blobName, 'cw'), blobName })
+  const adapter = createStorageAdapter()
+  const [alreadyExists, signed] = await Promise.all([
+    adapter.blobExists(blobName),
+    adapter.createWriteUrl(blobName),
+  ])
+  return respond(request, 200, {
+    ...signed,
+    blobName,
+    alreadyExists,
+  })
+}
+
+async function uploadBatchSas(request: HttpRequest) {
+  const body = await jsonBody<{ assets?: unknown }>(request)
+  if (!Array.isArray(body.assets) || body.assets.length < 1 || body.assets.length > MAX_BATCH_UPLOAD_ASSETS) {
+    return respond(request, 400, { error: `批量上传预检每次需包含 1~${MAX_BATCH_UPLOAD_ASSETS} 个素材` })
+  }
+  const assets: Array<{ assetId: string; mimeType: string }> = []
+  for (const item of body.assets) {
+    if (!item || typeof item !== 'object') return respond(request, 400, { error: '无效的素材列表项' })
+    const { assetId, mimeType } = item as { assetId?: unknown; mimeType?: unknown }
+    if (typeof assetId !== 'string' || !ASSET_ID_PATTERN.test(assetId)
+      || typeof mimeType !== 'string' || !MIME_TYPE_PATTERN.test(mimeType)) {
+      return respond(request, 400, { error: '无效的素材标识或 MIME 类型' })
+    }
+    assets.push({ assetId, mimeType })
+  }
+  return respond(request, 200, await prepareBatchUploadUrls(createStorageAdapter(), assets))
 }
 
 async function downloadSas(request: HttpRequest, assetId: string) {
-  const match = /^sha256:([a-f0-9]{64})$/.exec(assetId)
+  const match = ASSET_ID_PATTERN.exec(assetId)
   if (!match) return respond(request, 400, { error: '无效的素材标识' })
   const blobName = `assets/${match[1]}`
-  const { blobs } = storageClients()
-  const container = blobs.getContainerClient(process.env.SYNC_BLOB_CONTAINER?.trim() || 'carejournal')
-  if (!await container.getBlockBlobClient(blobName).exists()) {
-    return respond(request, 404, { error: '云端素材不存在' })
+  const adapter = createStorageAdapter()
+  const props = await adapter.blobProperties(blobName)
+  if (!props) return respond(request, 404, { error: '云端素材不存在' })
+  const signed = await adapter.createReadUrl(blobName)
+  return respond(request, 200, {
+    ...signed,
+    ...(props.size !== undefined ? { size: props.size } : {}),
+    ...(props.mimeType ? { mimeType: props.mimeType } : {}),
+  })
+}
+
+async function downloadBatchSas(request: HttpRequest) {
+  const body = await jsonBody<{ assetIds?: unknown; checkExists?: unknown }>(request)
+  if (!Array.isArray(body.assetIds) || body.assetIds.length < 1 || body.assetIds.length > MAX_BATCH_DOWNLOAD_ASSETS) {
+    return respond(request, 400, { error: `批量获取下载地址每次需包含 1~${MAX_BATCH_DOWNLOAD_ASSETS} 个素材` })
   }
-  return respond(request, 200, { url: await createBlobSas(blobName, 'r') })
+  if (body.checkExists !== undefined && typeof body.checkExists !== 'boolean') {
+    return respond(request, 400, { error: '无效的检查选项' })
+  }
+  const assetIds: string[] = []
+  for (const item of body.assetIds) {
+    if (typeof item !== 'string' || !ASSET_ID_PATTERN.test(item)) {
+      return respond(request, 400, { error: '无效的素材标识' })
+    }
+    assetIds.push(item)
+  }
+  return respond(request, 200, await prepareBatchDownloadUrls(
+    createStorageAdapter(),
+    assetIds,
+    body.checkExists === true,
+  ))
 }
 
 async function push(request: HttpRequest, context: InvocationContext) {
-  const body = await jsonBody<{ deviceId?: string; changes?: unknown[] }>(request)
-  if (!body.deviceId || !keyPattern.test(body.deviceId) || !Array.isArray(body.changes) || body.changes.length > 100) {
-    return respond(request, 400, { error: '同步批次无效（每批最多 100 条）' })
+  const body = await jsonBody<{ deviceId?: string; changes?: unknown[]; lastCursor?: unknown }>(request)
+  if (!body.deviceId || !KEY_PATTERN.test(body.deviceId) || !Array.isArray(body.changes) || body.changes.length > MAX_PUSH_BATCH) {
+    return respond(request, 400, { error: `同步批次无效（每批最多 ${MAX_PUSH_BATCH} 条）` })
+  }
+  let lastCursor: number | undefined
+  if (body.lastCursor !== undefined) {
+    if (typeof body.lastCursor !== 'number' || !Number.isSafeInteger(body.lastCursor) || body.lastCursor < 0) {
+      return respond(request, 400, { error: '无效的本地游标' })
+    }
+    lastCursor = body.lastCursor
   }
   if (!body.changes.every(isValidChange)) return respond(request, 400, { error: '同步变更格式无效' })
   await ensureInitialized()
-  const committed: Array<{ opId: string; seq: number }> = []
-  for (const change of body.changes) {
-    committed.push({ opId: change.opId, seq: await appendChange(body.deviceId, change, context) })
-  }
-  return respond(request, 200, { committed })
+  return respond(request, 200, await pushChangeBatch(
+    createStorageAdapter(context),
+    body.deviceId,
+    body.changes,
+    lastCursor,
+  ))
 }
 
 async function queryRecords(request: HttpRequest) {
@@ -458,6 +474,7 @@ const webAssets = new Map([
   ['records.css', ['records.css', 'text/css; charset=utf-8']],
   ['records.js', ['records.js', 'text/javascript; charset=utf-8']],
   ['openapi.yaml', ['openapi.yaml', 'application/yaml; charset=utf-8']],
+  ['docs', ['docs.html', 'text/html; charset=utf-8']],
 ])
 
 const browserAssets = new Map([
@@ -513,27 +530,55 @@ async function handler(request: HttpRequest, context: InvocationContext): Promis
     const webAsset = request.method === 'GET' && webAssets.get(request.params.path)
     if (webAsset) {
       const [name, contentType] = webAsset
+      const isDocs = name === 'docs.html'
+      const isSpec = name === 'openapi.yaml'
       return {
         body: await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8'),
         headers: {
+          ...(isSpec ? { 'access-control-allow-origin': '*' } : {}),
           'content-type': contentType,
           'cache-control': 'no-store',
-          'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          'content-security-policy': isDocs
+            ? "default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net; img-src 'self' data: https://unpkg.com https://cdn.jsdelivr.net; connect-src 'self' https: http:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            : "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
           'referrer-policy': 'no-referrer',
           'x-content-type-options': 'nosniff',
           'x-robots-tag': 'noindex, nofollow',
         },
       }
     }
-    if (route.endsWith('/health')) return respond(request, 200, { status: 'ok', protocol: 1 })
+    if (route.endsWith('/health')) {
+      return respond(request, 200, {
+        status: 'ok',
+        protocol: 1,
+        serverTime: new Date().toISOString(),
+        capabilities: SERVER_CAPABILITIES,
+      })
+    }
     if (route.endsWith('/login') && request.method === 'POST') return await login(request)
     if (!verifyToken(request)) return respond(request, 401, { error: '请先登录云同步服务器' })
+    if (route.endsWith('/sync/status') && request.method === 'GET') {
+      await ensureInitialized()
+      return await syncStatus(request)
+    }
+    if (route.endsWith('/sync/snapshot') && request.method === 'GET') {
+      await ensureInitialized()
+      return await snapshot(request)
+    }
     if (route.endsWith('/sync') && request.method === 'GET') {
       await ensureInitialized()
       return await pull(request)
     }
     if (route.endsWith('/sync') && request.method === 'POST') return await push(request, context)
     if (recordQuery) return await queryRecords(request)
+    if (route.endsWith('/blobs/download-urls') && request.method === 'POST') {
+      await ensureInitialized()
+      return await downloadBatchSas(request)
+    }
+    if (route.endsWith('/blobs/upload-batch') && request.method === 'POST') {
+      await ensureInitialized()
+      return await uploadBatchSas(request)
+    }
     if (route.endsWith('/blobs/upload') && request.method === 'POST') {
       await ensureInitialized()
       return await uploadSas(request)

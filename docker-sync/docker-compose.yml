@@ -1,0 +1,57 @@
+services:
+  carejournal:
+    build:
+      context: ..
+      dockerfile: docker-sync/Dockerfile
+      args:
+        INCLUDE_WEB_APP: ${INCLUDE_WEB_APP:-true}
+        INCLUDE_OHIF: ${INCLUDE_OHIF:-true}
+    image: carejournal-sync:latest
+    container_name: carejournal-sync
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8787}:8787"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8787
+      DATA_DIR: /data
+      SYNC_USERNAME: ${SYNC_USERNAME:?Set SYNC_USERNAME in .env}
+      SYNC_PASSWORD: ${SYNC_PASSWORD:?Set SYNC_PASSWORD (>= 16 chars) in .env}
+      SYNC_JWT_SECRET: ${SYNC_JWT_SECRET:?Set SYNC_JWT_SECRET (>= 32 bytes) in .env}
+      SYNC_TOKEN_HOURS: ${SYNC_TOKEN_HOURS:-12}
+      SIGNED_URL_TTL_MINUTES: ${SIGNED_URL_TTL_MINUTES:-60}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      PUBLIC_BLOB_BASE_URL: ${PUBLIC_BLOB_BASE_URL:-}
+      BLOB_URL_MODE: ${BLOB_URL_MODE:-relative}
+      BLOB_AUTH_MODE: ${BLOB_AUTH_MODE:-signed}
+      TRUST_PROXY: ${TRUST_PROXY:-true}
+      MAX_JSON_BYTES: ${MAX_JSON_BYTES:-2097152}
+      MAX_BLOB_BYTES: ${MAX_BLOB_BYTES:-268435456}
+    volumes:
+      - carejournal_data:/data
+
+  # Optional automatic HTTPS reverse proxy for VMs with a public domain.
+  # Start with: docker compose --profile tls up -d --build
+  caddy:
+    image: caddy:2-alpine
+    container_name: carejournal-caddy
+    profiles: ["tls"]
+    restart: unless-stopped
+    depends_on:
+      carejournal:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN (e.g. care.example.com) in .env when using --profile tls}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  carejournal_data:
+  caddy_data:
+  caddy_config:

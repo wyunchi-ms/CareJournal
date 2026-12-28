@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { flagLabel, indicatorRangeFlag, referenceRangeText, resultText } from '../services/recordDisplay'
+import { flagLabel, indicatorDirection, indicatorRangeFlag, referenceRangeText, resultText } from '../services/recordDisplay'
 import type { AbnormalFlag, LabIndicator } from '../types'
 
 const indicator: LabIndicator = {
@@ -26,6 +26,19 @@ describe('indicator result display', () => {
     { changes: { value: 1, abnormalFlag: 'critical' }, expected: 'critical' },
   ])('uses reference bounds without losing report-only or critical flags: $changes', ({ changes, expected }) => {
     expect(indicatorRangeFlag({ ...indicator, ...changes })).toBe(expected)
+  })
+
+  it.each<{ changes: Partial<LabIndicator>; expected: 'high' | 'low' | null }>([
+    { changes: { value: 94.9, referenceLow: 76, referenceHigh: 88, abnormalFlag: 'high' }, expected: 'high' },
+    { changes: { value: 9.3, referenceLow: 26, referenceHigh: 67, abnormalFlag: 'low' }, expected: 'low' },
+    { changes: { value: 4.94, referenceLow: 4.9, referenceHigh: 12.7, abnormalFlag: 'normal' }, expected: null },
+    { changes: { value: 1.0, referenceLow: 3.5, referenceHigh: 9.5, abnormalFlag: 'critical' }, expected: 'low' },
+    { changes: { value: 25, referenceLow: 3.5, referenceHigh: 9.5, abnormalFlag: 'critical' }, expected: 'high' },
+    { changes: { value: null, referenceLow: null, referenceHigh: null, abnormalFlag: 'high' }, expected: 'high' },
+    { changes: { value: null, referenceLow: null, referenceHigh: null, abnormalFlag: 'low' }, expected: 'low' },
+    { changes: { value: null, referenceLow: null, referenceHigh: null, abnormalFlag: 'unknown' }, expected: null },
+  ])('derives up/down arrow direction from range and report flags: $changes', ({ changes, expected }) => {
+    expect(indicatorDirection({ ...indicator, ...changes })).toBe(expected)
   })
 
   it.each([

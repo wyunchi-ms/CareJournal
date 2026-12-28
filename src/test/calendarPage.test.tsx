@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { format, subMonths } from 'date-fns'
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CalendarPage } from '../pages/CalendarPage'
-import type { TreatmentEvent } from '../types'
+import type { ExamRecord, TreatmentEvent } from '../types'
 
 const saveEvents = vi.fn(async () => undefined)
 const saveEvent = vi.fn(async () => undefined)
@@ -24,8 +24,40 @@ const event = (id: string, type: TreatmentEvent['type']): TreatmentEvent => ({
   updatedAt: '2026-07-22T00:00:00.000Z',
 })
 
+const linkedRecord = (id: string, sampleDate: string, reportType: string, summary: string): ExamRecord => ({
+  id,
+  reportType,
+  sampleDate,
+  hospital: '测试医院',
+  summary,
+  indicators: [{
+    id: `${id}-mcv`,
+    rawName: '平均红细胞体积',
+    normalizedCode: 'MCV',
+    normalizedName: '平均红细胞体积',
+    value: 94.9,
+    rawValue: '94.9',
+    unit: 'fL',
+    referenceLow: 76,
+    referenceHigh: 88,
+    referenceText: '76.0–88.0',
+    abnormalFlag: 'high',
+  }],
+  images: [],
+  linkedEventIds: [],
+  fingerprint: id,
+  ocrStatus: 'completed',
+  ocrAttempts: 1,
+  createdAt: '2026-07-22T00:00:00.000Z',
+  updatedAt: '2026-07-22T00:00:00.000Z',
+})
+
 vi.mock('../store/AppContext', () => ({
   useApp: () => ({
+    records: [
+      linkedRecord('record-1', currentDate, '血常规', '今日血常规结论'),
+      linkedRecord('record-2', previousMonthDate, '生化检查', '上月生化结论'),
+    ],
     events: [
       event('1', 'chemotherapy'),
       event('2', 'chemotherapy'),
@@ -74,13 +106,15 @@ vi.mock('../store/AppContext', () => ({
     saveEvent,
     saveEvents,
     deleteEvent,
+    saveRecord: vi.fn(async () => undefined),
+    deleteRecord: vi.fn(async () => undefined),
+    rerecognizeRecord: vi.fn(async () => linkedRecord('record-1', currentDate, '血常规', '今日血常规结论')),
   }),
 }))
 
 function RecordsDestination() {
   const location = useLocation()
-  const navigate = useNavigate()
-  return <div data-testid="records-destination">{location.search} {JSON.stringify(location.state)}<button onClick={() => navigate(-1)}>返回病程</button></div>
+  return <div data-testid="records-destination">{location.search}</div>
 }
 
 afterEach(() => {
@@ -169,7 +203,7 @@ describe('calendar event filter', () => {
     }
   })
 
-  it('opens the linked examination record from the agenda', () => {
+  it('opens the linked examination record in a modal without leaving the calendar', () => {
     render(<MemoryRouter initialEntries={['/calendar']}>
       <Routes>
         <Route path="/calendar" element={<CalendarPage />} />
@@ -180,11 +214,15 @@ describe('calendar event filter', () => {
     fireEvent.click(within(screen.getByRole('region', { name: '选中日期的事件' }))
       .getByRole('button', { name: /examination-linked-exam/ }))
 
-    expect(screen.getByTestId('records-destination')).toHaveTextContent('?recordId=record-1')
-    expect(screen.getByTestId('records-destination')).toHaveTextContent('"recordDetailOrigin":"/calendar"')
+    expect(screen.queryByTestId('records-destination')).not.toBeInTheDocument()
+    const dialog = screen.getByRole('dialog', { name: '血常规' })
+    expect(dialog).toHaveTextContent('今日血常规结论')
+    expect(dialog.querySelector('.indicator-direction.high')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: '编辑报告' }))
+    expect(screen.getByRole('dialog', { name: '编辑检查报告' })).toBeInTheDocument()
   })
 
-  it('restores the viewed month and selected date after returning from an examination detail', () => {
+  it('keeps the viewed month and selected date when closing an examination modal', () => {
     render(<MemoryRouter initialEntries={['/calendar']}>
       <Routes>
         <Route path="/calendar" element={<CalendarPage />} />
@@ -202,8 +240,10 @@ describe('calendar event filter', () => {
     fireEvent.click(within(screen.getByRole('region', { name: '选中日期的事件' }))
       .getByRole('button', { name: /examination-historic-exam/ }))
 
-    expect(screen.getByTestId('records-destination')).toHaveTextContent(`"recordDetailOrigin":"/calendar?month=${previousMonthDate.slice(0, 7)}&date=${previousMonthDate}"`)
-    fireEvent.click(screen.getByRole('button', { name: '返回病程' }))
+    expect(screen.queryByTestId('records-destination')).not.toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: '生化检查' })).toHaveTextContent('上月生化结论')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
     expect(screen.getByRole('region', { name: '月历' }).querySelector('.calendar-month-label')).toHaveTextContent(viewedMonth!)
     expect(within(screen.getByRole('region', { name: '选中日期的事件' }))

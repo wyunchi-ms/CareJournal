@@ -1,0 +1,356 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { test } from 'node:test'
+import { loadConfig } from '../dist/config.js'
+import { createSyncServer } from '../dist/server.js'
+import { DataStore, INLINE_PAYLOAD_MAX_BYTES } from '../dist/store.js'
+
+const BASE_ENV = {
+  SYNC_USERNAME: 'alice',
+  SYNC_PASSWORD: 'super-secret-password-2026',
+  SYNC_JWT_SECRET: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+  PORT: '0',
+  HOST: '127.0.0.1',
+}
+
+async function startTestServer(extraEnv = {}, existingDataDir) {
+  const ownTemp = !existingDataDir
+  const dataDir = existingDataDir ?? await mkdtemp(join(tmpdir(), 'carejournal-docker-sync-'))
+  const webDir = resolve(import.meta.dirname, '..', 'web')
+  const config = loadConfig({ ...BASE_ENV, DATA_DIR: dataDir, WEB_DIR: webDir, ...extraEnv })
+  const store = new DataStore(config.dataDir, config.maxJsonBytes)
+  const server = createSyncServer(config, store)
+
+  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen))
+  const address = server.address()
+  const baseUrl = `http://127.0.0.1:${address.port}`
+
+  return {
+    baseUrl,
+    dataDir,
+    async close(cleanup = ownTemp) {
+      await new Promise((resolveClose) => server.close(resolveClose))
+      store.close()
+      if (cleanup) await rm(dataDir, { recursive: true, force: true })
+    },
+  }
+}
+
+async function login(baseUrl) {
+  const res = await fetch(`${baseUrl}/api/v1/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: BASE_ENV.SYNC_USERNAME, password: BASE_ENV.SYNC_PASSWORD }),
+  })
+  assert.equal(res.status, 200)
+  return res.json()
+}
+
+test('serves health, OpenAPI YAML, Swagger docs, auth, full sync lifecycle, and persistence across restart', async () => {
+  const srv = await startTestServer()
+  try {
+    // 1. Health & Docs
+    const healthRes = await fetch(`${srv.baseUrl}/api/v1/health`)
+    assert.equal(healthRes.status, 200)
+    const health = await healthRes.json()
+    assert.equal(health.status, 'ok')
+    assert.equal(health.protocol, 1)
+    assert.equal(health.capabilities.transferDescriptor, true)
+
+    const specRes = await fetch(`${srv.baseUrl}/api/v1/openapi.yaml`)
+    assert.equal(specRes.status, 200)
+    assert.match(await specRes.text(), /^openapi:\s*3\.0\.3/m)
+
+    const docsRes = await fetch(`${srv.baseUrl}/api/v1/docs`)
+    assert.equal(docsRes.status, 200)
+    assert.match(await docsRes.text(), /SwaggerUIBundle/)
+
+    // 2. Auth failure & success
+    const badLogin = await fetch(`${srv.baseUrl}/api/v1/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'alice', password: 'wrong-password-12345' }),
+    })
+    assert.equal(badLogin.status, 401)
+
+    const { token } = await login(srv.baseUrl)
+    const authHeaders = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+
+    // 3. Push records (including one oversized entity that forces payloadUrl fallback)
+    const hugeNote = 'M'.repeat(INLINE_PAYLOAD_MAX_BYTES + 2048)
+    const push1 = await fetch(`${srv.baseUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        deviceId: 'dev-phone',
+        lastCursor: 0,
+        changes: [
+          {
+            opId: 'op-1',
+            kind: 'record',
+            id: 'rec-mri-1',
+            updatedAt: '2026-08-01T10:00:00.000Z',
+            payload: {
+              id: 'rec-mri-1',
+              sampleDate: '2026-08-01',
+              reportType: '头颅核磁共振',
+              hospital: '北京协和医院',
+              department: '放射科',
+              images: [{ name: 'slice01.dcm', mimeType: 'application/dicom' }],
+              indicators: [{ rawName: '海马体积' }],
+            },
+          },
+          {
+            opId: 'op-2',
+            kind: 'record',
+            id: 'rec-big',
+            updatedAt: '2026-08-02T10:00:00.000Z',
+            payload: {
+              id: 'rec-big',
+              sampleDate: '2026-08-02',
+              reportType: '血常规',
+              hospital: '协和医院',
+              images: [],
+              indicators: [],
+              hugeNote,
+            },
+          },
+        ],
+      }),
+    })
+    assert.equal(push1.status, 200)
+    const push1Json = await push1.json()
+    assert.equal(push1Json.serverCursor, 2)
+    assert.equal(push1Json.hasRemoteChanges, false)
+    assert.deepEqual(push1Json.committed, [{ opId: 'op-1', seq: 1 }, { opId: 'op-2', seq: 2 }])
+
+    // Idempotent retry returns exact same seq
+    const retry = await fetch(`${srv.baseUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        deviceId: 'dev-phone',
+        lastCursor: 2,
+        changes: [
+          {
+            opId: 'op-1',
+            kind: 'record',
+            id: 'rec-mri-1',
+            updatedAt: '2026-08-01T10:00:00.000Z',
+            payload: { id: 'rec-mri-1' },
+          },
+        ],
+      }),
+    })
+    assert.equal(retry.status, 200)
+    assert.deepEqual(await retry.json(), {
+      committed: [{ opId: 'op-1', seq: 1 }],
+      serverCursor: 2,
+      hasRemoteChanges: false,
+    })
+
+    // 4. Status + Snapshot + Oversized payloadUrl download
+    const statusRes = await fetch(`${srv.baseUrl}/api/v1/sync/status?cursor=1`, { headers: { authorization: `Bearer ${token}` } })
+    assert.deepEqual(await statusRes.json(), { serverCursor: 2, hasChanges: true, behindCount: 1 })
+
+    const snap1Res = await fetch(`${srv.baseUrl}/api/v1/sync/snapshot?limit=1&includePayload=true`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    const snap1 = await snap1Res.json()
+    assert.equal(snap1.hasMore, true)
+    assert.equal(snap1.items.length, 1)
+    assert.ok(snap1.nextCursor)
+
+    const snap2Res = await fetch(`${srv.baseUrl}/api/v1/sync/snapshot?limit=10&includePayload=true&cursorToken=${encodeURIComponent(snap1.nextCursor)}`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    const snap2 = await snap2Res.json()
+    assert.equal(snap2.hasMore, false)
+    assert.equal(snap2.nextCursor, null)
+
+    const allSnap = [...snap1.items, ...snap2.items]
+    const smallItem = allSnap.find((item) => item.id === 'rec-mri-1')
+    const bigItem = allSnap.find((item) => item.id === 'rec-big')
+    assert.equal(smallItem.payload.hospital, '北京协和医院')
+    assert.equal(bigItem.payload, undefined)
+    assert.ok(bigItem.payloadUrl.startsWith('/api/v1/entities/raw/'))
+    const bigEntityRes = await fetch(new URL(bigItem.payloadUrl, srv.baseUrl))
+    assert.equal(bigEntityRes.status, 200)
+    const bigEntity = await bigEntityRes.json()
+    assert.equal(bigEntity.hugeNote.length, hugeNote.length)
+
+    // 5. Incremental pull with excludeDeviceId skips own echo
+    const pullOwnRes = await fetch(`${srv.baseUrl}/api/v1/sync?cursor=0&includePayload=true&compact=true&excludeDeviceId=dev-phone`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    const pullOwn = await pullOwnRes.json()
+    assert.equal(pullOwn.changes.length, 0)
+    assert.equal(pullOwn.lastSeq, 2)
+
+    // 6. Live record search query (immediately 200 OK!)
+    const queryRes = await fetch(`${srv.baseUrl}/api/v1/records/query`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ modality: 'MRI', hasDicom: true, keyword: '协和 海马' }),
+    })
+    assert.equal(queryRes.status, 200)
+    const queryJson = await queryRes.json()
+    assert.equal(queryJson.records.length, 1)
+    assert.equal(queryJson.records[0].id, 'rec-mri-1')
+    assert.equal(queryJson.records[0].modality, 'MRI')
+    assert.equal(queryJson.records[0].hasDicom, true)
+
+    // 7. Restart persistence check on same DATA_DIR
+    const preservedDir = srv.dataDir
+    await srv.close(false)
+
+    const restarted = await startTestServer({}, preservedDir)
+    try {
+      const { token: token2 } = await login(restarted.baseUrl)
+      const statusAfter = await fetch(`${restarted.baseUrl}/api/v1/sync/status?cursor=0`, {
+        headers: { authorization: `Bearer ${token2}` },
+      })
+      assert.deepEqual(await statusAfter.json(), { serverCursor: 2, hasChanges: true, behindCount: 2 })
+    } finally {
+      await restarted.close(true)
+    }
+  } catch (err) {
+    await srv.close(true)
+    throw err
+  }
+})
+
+test('supports storage-agnostic blob streaming upload/download, SHA-256 check, Range 206, dedup, and bearer/signed modes', async () => {
+  const srv = await startTestServer({ BLOB_URL_MODE: 'relative', BLOB_AUTH_MODE: 'signed' })
+  try {
+    const { token } = await login(srv.baseUrl)
+    const authHeaders = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+
+    const bytes = Buffer.from('DICOM-TEST-PAYLOAD-0123456789abcdef')
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    const assetId = `sha256:${sha256}`
+
+    // Single upload negotiate
+    const prepRes = await fetch(`${srv.baseUrl}/api/v1/blobs/upload`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ assetId, mimeType: 'application/dicom' }),
+    })
+    assert.equal(prepRes.status, 200)
+    const prep = await prepRes.json()
+    assert.equal(prep.alreadyExists, false)
+    assert.equal(prep.uploadMode, 'put')
+    assert.equal(prep.method, 'PUT')
+    assert.equal(prep.auth, 'none')
+    assert.ok(prep.url.startsWith(`/api/v1/blobs/raw/${sha256}?exp=`))
+
+    // Wrong digest rejected with 400
+    const badPut = await fetch(new URL(prep.url, srv.baseUrl), {
+      method: 'PUT',
+      headers: { 'content-type': 'application/dicom' },
+      body: Buffer.from('corrupted-bytes'),
+    })
+    assert.equal(badPut.status, 400)
+
+    // Valid raw streaming PUT succeeds with 201
+    const goodPut = await fetch(new URL(prep.url, srv.baseUrl), {
+      method: 'PUT',
+      headers: { 'content-type': 'application/dicom' },
+      body: bytes,
+    })
+    assert.equal(goodPut.status, 201)
+    assert.deepEqual(await goodPut.json(), { assetId, size: bytes.byteLength, mimeType: 'application/dicom' })
+
+    // Batch upload dedup detects existing blob and returns upload target only for missing blob
+    const missingHex = 'f'.repeat(64)
+    const batchUploadRes = await fetch(`${srv.baseUrl}/api/v1/blobs/upload-batch`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        assets: [
+          { assetId, mimeType: 'application/dicom' },
+          { assetId: `sha256:${missingHex}`, mimeType: 'image/jpeg' },
+        ],
+      }),
+    })
+    const batchUpload = await batchUploadRes.json()
+    assert.equal(batchUpload.items[assetId].exists, true)
+    assert.equal(batchUpload.items[`sha256:${missingHex}`].exists, false)
+    assert.equal(batchUpload.items[`sha256:${missingHex}`].uploadMode, 'put')
+
+    // Batch download URLs with checkExists=true
+    const batchDlRes = await fetch(`${srv.baseUrl}/api/v1/blobs/download-urls`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ assetIds: [assetId, `sha256:${missingHex}`], checkExists: true }),
+    })
+    const batchDl = await batchDlRes.json()
+    assert.deepEqual(batchDl.missing, [`sha256:${missingHex}`])
+    assert.equal(batchDl.urls[assetId].size, bytes.byteLength)
+    assert.equal(batchDl.urls[assetId].mimeType, 'application/dicom')
+
+    // Full download without Bearer header (uses signed query URL)
+    const fullRes = await fetch(new URL(batchDl.urls[assetId].url, srv.baseUrl))
+    assert.equal(fullRes.status, 200)
+    assert.equal(fullRes.headers.get('content-type'), 'application/dicom')
+    assert.deepEqual(Buffer.from(await fullRes.arrayBuffer()), bytes)
+
+    // Partial HTTP Range download (206)
+    const rangeRes = await fetch(new URL(batchDl.urls[assetId].url, srv.baseUrl), {
+      headers: { range: 'bytes=0-4' },
+    })
+    assert.equal(rangeRes.status, 206)
+    assert.equal(rangeRes.headers.get('content-range'), `bytes 0-4/${bytes.byteLength}`)
+    assert.equal(await rangeRes.text(), 'DICOM')
+  } finally {
+    await srv.close(true)
+  }
+
+  // Also test BLOB_AUTH_MODE=bearer (clean URLs without ?exp&sig)
+  const bearerSrv = await startTestServer({ BLOB_URL_MODE: 'relative', BLOB_AUTH_MODE: 'bearer' })
+  try {
+    const { token } = await login(bearerSrv.baseUrl)
+    const payload = Buffer.from('hello-bearer-blob')
+    const sha256 = createHash('sha256').update(payload).digest('hex')
+    const assetId = `sha256:${sha256}`
+
+    const prepRes = await fetch(`${bearerSrv.baseUrl}/api/v1/blobs/upload`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ assetId, mimeType: 'text/plain' }),
+    })
+    const prep = await prepRes.json()
+    assert.equal(prep.url, `/api/v1/blobs/raw/${sha256}`)
+    assert.equal(prep.auth, 'bearer')
+
+    // Unauthorized PUT rejected with 401
+    const unauth = await fetch(new URL(prep.url, bearerSrv.baseUrl), { method: 'PUT', body: payload })
+    assert.equal(unauth.status, 401)
+
+    // Authorized PUT succeeds
+    const authPut = await fetch(new URL(prep.url, bearerSrv.baseUrl), {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'text/plain' },
+      body: payload,
+    })
+    assert.equal(authPut.status, 201)
+
+    const dlMetaRes = await fetch(`${bearerSrv.baseUrl}/api/v1/blobs/${encodeURIComponent(assetId)}`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    const dlMeta = await dlMetaRes.json()
+    assert.equal(dlMeta.url, `/api/v1/blobs/raw/${sha256}`)
+    assert.equal(dlMeta.auth, 'bearer')
+
+    const dlRes = await fetch(new URL(dlMeta.url, bearerSrv.baseUrl), {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    assert.equal(dlRes.status, 200)
+    assert.equal(await dlRes.text(), 'hello-bearer-blob')
+  } finally {
+    await bearerSrv.close(true)
+  }
+})

@@ -30,6 +30,14 @@ export function indicatorRangeFlag(indicator: LabIndicator): AbnormalFlag {
   return indicator.abnormalFlag
 }
 
+export function indicatorDirection(indicator: LabIndicator): 'high' | 'low' | null {
+  const flag = indicatorRangeFlag(indicator)
+  const direction = flag === 'critical'
+    ? indicatorRangeFlag({ ...indicator, abnormalFlag: 'unknown' })
+    : flag
+  return direction === 'high' || direction === 'low' ? direction : null
+}
+
 export function flagLabel(flag: AbnormalFlag) {
   if (flag === 'high') return '偏高'
   if (flag === 'low') return '偏低'

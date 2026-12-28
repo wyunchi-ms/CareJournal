@@ -17,6 +17,7 @@ import {
 } from '../services/lanSync'
 import { lanSyncTransport, type IncomingLanRequest, type LanPeer, type LanServiceInfo } from '../services/lanSyncTransport'
 import { isHarmonyPlatform } from '../platform/harmonyBridge'
+import { getBrowserCloudProfile } from '../services/browserCloudProfile'
 import { Capacitor } from '@capacitor/core'
 import type { LanSyncEntityKind, LanSyncPreview, LanSyncSnapshot } from '../types'
 
@@ -156,7 +157,8 @@ function formatDuration(ms: number) {
 }
 
 export function LanSyncPanel() {
-  const { createLanSnapshot, mergeLanSnapshot, previewLanSnapshot, storeLanAsset, finalizeLanAssets } = useApp()
+  const { preferences, createLanSnapshot, mergeLanSnapshot, previewLanSnapshot, storeLanAsset, finalizeLanAssets } = useApp()
+  const cloudSyncActive = Boolean(preferences?.cloudSyncEnabled || getBrowserCloudProfile())
   const [expanded, setExpanded] = useState(false)
   const [active, setActive] = useState(false)
   const [starting, setStarting] = useState(false)
@@ -375,7 +377,12 @@ export function LanSyncPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [createLanSnapshot, mergeLanSnapshot])
 
+  useEffect(() => {
+    if (cloudSyncActive && active) void stop()
+  }, [cloudSyncActive, active])
+
   async function start() {
+    if (cloudSyncActive) return
     setStarting(true)
     setStatus({ tone: 'working', message: '正在加入局域网…' })
     try {
@@ -400,6 +407,7 @@ export function LanSyncPanel() {
     await lanSyncTransport.stop()
     setActive(false)
     setInfo(null)
+    setPendingPreview(null)
     identityRef.current = null
     outboundAssetsRef.current = null
     inboundAssetsRef.current = new LanAssetChunkReceiver()
@@ -577,6 +585,8 @@ export function LanSyncPanel() {
       busyRef.current = false
     }
   }
+
+  if (cloudSyncActive) return null
 
   return <>
     <SettingsCollapsibleCard

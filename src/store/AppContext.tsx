@@ -13,8 +13,24 @@ import { buildIndicatorOrganizationPlan, collectIndicatorGroups, indicatorInvent
 import { buildVocabulary } from '../services/vocabulary'
 import { keepHospitalReimbursementMaterials } from '../services/reimbursement'
 import { createLanSyncSnapshot, mergeLanSyncSnapshot, previewLanSyncSnapshot, type LanSyncKindFilter } from '../services/lanSync'
+import { canResumeBrowserCloud, getBrowserCloudProfile, getBrowserCloudToken } from '../services/browserCloudProfile'
+import { synchronizeCloud, type CloudSyncProgress } from '../services/cloudSync'
 import type { AppPreferences, BackupPayload, ChartPin, ChemotherapyTemplate, DynamicVocabulary, ExamRecord, LanSyncMergeSummary, LanSyncPreview, LanSyncSnapshot, MediaAsset, OcrQueueItem, ReimbursementPlan, StoredImage, TreatmentEvent } from '../types'
 import { DEFAULT_PREFERENCES, newId } from '../types'
+
+export type CloudSyncResult = Awaited<ReturnType<typeof synchronizeCloud>>
+
+export interface CloudSyncRunOptions {
+  silent?: boolean
+  prefetchDicom?: boolean
+}
+
+export interface CloudSyncRuntimeState {
+  syncing: boolean
+  progress: CloudSyncProgress | null
+  error: string | null
+  lastResult: (CloudSyncResult & { completedAt: number; silent: boolean }) | null
+}
 
 interface OcrQueueStats {
   total: number
@@ -80,6 +96,10 @@ interface AppState {
   retryAllFailedOcrJobs: () => Promise<void>
   removeOcrJob: (id: string) => Promise<void>
   clearCompletedOcrJobs: () => Promise<void>
+  cloudSyncAvailable: boolean
+  cloudSync: CloudSyncRuntimeState
+  syncCloudNow: (options?: CloudSyncRunOptions) => Promise<CloudSyncResult | null>
+  clearCloudSyncError: () => void
 }
 
 const AppContext = createContext<AppState | null>(null)
@@ -107,6 +127,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [pins, setPins] = useState<ChartPin[]>([])
   const [ocrJobs, setOcrJobs] = useState<OcrQueueItem[]>([])
   const [preferences, setPreferences] = useState<AppPreferences>(DEFAULT_PREFERENCES)
+  const [cloudSync, setCloudSync] = useState<CloudSyncRuntimeState>({
+    syncing: false,
+    progress: null,
+    error: null,
+    lastResult: null,
+  })
   const recordsRef = useRef<ExamRecord[]>([])
   const reimbursementPlansRef = useRef<ReimbursementPlan[]>([])
   const pinsRef = useRef<ChartPin[]>([])
@@ -114,6 +140,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const mediaAssetsRef = useRef<MediaAsset[]>([])
   const processingOcrRef = useRef(false)
   const organizingIndicatorsRef = useRef(false)
+  const cloudSyncTaskRef = useRef<Promise<CloudSyncResult | null> | null>(null)
+  const autoSyncedKeyRef = useRef<string | null>(null)
+  const deferredOfflineSyncRef = useRef(false)
   const vocabulary = useMemo(() => buildVocabulary([...events, ...records, ...chemotherapyTemplates]), [events, records, chemotherapyTemplates])
 
   useEffect(() => {
@@ -143,13 +172,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const sortedPins = sortChartPins(loadedPins)
       pinsRef.current = sortedPins
       setPins(sortedPins)
+      const browserProfile = getBrowserCloudProfile()
+      const cloudEnabledOnLoad = Boolean(browserProfile) || (loadedPreferences[0]
+        ? normalizeAppPreferences(loadedPreferences[0]).cloudSyncEnabled === true
+        : false)
       if (loadedPreferences[0]) {
         const migratedPreferences = normalizeAppPreferences(loadedPreferences[0])
         setPreferences(migratedPreferences)
-        repository.setCloudSyncEnabled(migratedPreferences.cloudSyncEnabled === true)
+        repository.setCloudSyncEnabled(cloudEnabledOnLoad)
         if (JSON.stringify(migratedPreferences) !== JSON.stringify(loadedPreferences[0])) {
           await repository.put('preferences', 'main', migratedPreferences)
         }
+      } else if (browserProfile) {
+        repository.setCloudSyncEnabled(true)
       }
       const resumedJobs = loadedOcrJobs.map((job) => job.status === 'processing' ? { ...job, status: 'queued' as const, phase: 'waiting' as const, progress: 0, error: undefined, updatedAt: new Date().toISOString() } : job).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
       const hospitalReimbursementPlans = loadedReimbursementPlans.map(keepHospitalReimbursementMaterials)
@@ -171,7 +206,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         initialCatalog.jobs,
         fingerprinted.reimbursementPlans,
         initialCatalog.assets,
-        { pruneUnused: normalizeAppPreferences(loadedPreferences[0]).cloudSyncEnabled !== true },
+        { pruneUnused: !cloudEnabledOnLoad },
       )
       const loadedRecordsById = new Map(loadedRecords.map((record) => [record.id, record]))
       const loadedJobsById = new Map(loadedOcrJobs.map((job) => [job.id, job]))
@@ -720,6 +755,85 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await garbageCollectNativeImages(catalog.records, catalog.jobs, catalog.reimbursementPlans)
   }, [])
 
+  const browserProfile = getBrowserCloudProfile()
+  const cloudSyncAvailable = browserProfile
+    ? Boolean(getBrowserCloudToken() || canResumeBrowserCloud())
+    : preferences.cloudSyncEnabled === true
+
+  const clearCloudSyncError = useCallback(() => {
+    setCloudSync((current) => current.error ? { ...current, error: null } : current)
+  }, [])
+
+  const cloudSyncCallerExpectsErrorRef = useRef(false)
+  const syncCloudNow = useCallback((options: CloudSyncRunOptions = {}): Promise<CloudSyncResult | null> => {
+    const silent = options.silent === true
+    if (!silent) cloudSyncCallerExpectsErrorRef.current = true
+    if (cloudSyncTaskRef.current) return cloudSyncTaskRef.current
+    if (silent && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      deferredOfflineSyncRef.current = true
+      return Promise.resolve(null)
+    }
+    cloudSyncCallerExpectsErrorRef.current = !silent
+    deferredOfflineSyncRef.current = false
+    setCloudSync((current) => ({
+      ...current,
+      syncing: true,
+      progress: { message: '正在连接个人服务器', detail: '正在检查最新记录与附件索引…' },
+      error: silent ? current.error : null,
+    }))
+    const task = (async () => {
+      try {
+        const result = await synchronizeCloud(
+          (snapshot) => mergeLanSnapshot(snapshot, { fromCloud: true }),
+          (progress) => setCloudSync((current) => ({ ...current, syncing: true, progress })),
+          { prefetchDicom: options.prefetchDicom === true },
+        )
+        setCloudSync({
+          syncing: false,
+          progress: null,
+          error: null,
+          lastResult: { ...result, completedAt: Date.now(), silent },
+        })
+        return result
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '云同步失败，请重试'
+        const shouldSurface = cloudSyncCallerExpectsErrorRef.current
+        setCloudSync((current) => ({
+          ...current,
+          syncing: false,
+          progress: null,
+          error: shouldSurface ? message : current.error,
+        }))
+        if (shouldSurface) throw error
+        return null
+      } finally {
+        cloudSyncTaskRef.current = null
+        cloudSyncCallerExpectsErrorRef.current = false
+      }
+    })()
+    cloudSyncTaskRef.current = task
+    return task
+  }, [mergeLanSnapshot])
+
+  useEffect(() => {
+    if (!ready || !cloudSyncAvailable) return
+    const currentProfile = getBrowserCloudProfile()
+    const key = currentProfile ? `browser:${currentProfile.endpoint}:${currentProfile.username}` : 'native'
+    if (autoSyncedKeyRef.current === key) return
+    autoSyncedKeyRef.current = key
+    void syncCloudNow({ silent: true })
+  }, [ready, cloudSyncAvailable, syncCloudNow])
+
+  useEffect(() => {
+    if (!ready || !cloudSyncAvailable || typeof window === 'undefined') return
+    const handleOnline = () => {
+      if (!deferredOfflineSyncRef.current) return
+      void syncCloudNow({ silent: true })
+    }
+    window.addEventListener('online', handleOnline)
+    return () => window.removeEventListener('online', handleOnline)
+  }, [ready, cloudSyncAvailable, syncCloudNow])
+
   useEffect(() => {
     const configured = isLlmConfigured(preferences.llm)
     if (!ready || !configured || processingOcrRef.current) return
@@ -839,7 +953,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     retryAllFailedOcrJobs,
     removeOcrJob,
     clearCompletedOcrJobs,
-  }), [ready, startupMessage, storageError, events, chemotherapyTemplates, records, reimbursementPlans, pins, ocrJobs, ocrQueueStats, preferences, vocabulary, saveEvent, saveEvents, deleteEvent, saveChemotherapyTemplate, reorderChemotherapyTemplates, deleteChemotherapyTemplate, saveRecord, organizeIndicators, getIndicatorInventory, reviewMerges, saveImportedRecords, rerecognizeRecord, deleteRecord, saveReimbursementPlan, deleteReimbursementPlan, savePin, reorderPins, deletePin, savePreferences, restoreBackup, deduplicateImagesGlobally, mergeLanSnapshot, storeLanAsset, finalizeLanAssets, enqueueOcrImage, retryOcrJob, retryAllFailedOcrJobs, removeOcrJob, clearCompletedOcrJobs])
+    cloudSyncAvailable,
+    cloudSync,
+    syncCloudNow,
+    clearCloudSyncError,
+  }), [ready, startupMessage, storageError, events, chemotherapyTemplates, records, reimbursementPlans, pins, ocrJobs, ocrQueueStats, preferences, vocabulary, saveEvent, saveEvents, deleteEvent, saveChemotherapyTemplate, reorderChemotherapyTemplates, deleteChemotherapyTemplate, saveRecord, organizeIndicators, getIndicatorInventory, reviewMerges, saveImportedRecords, rerecognizeRecord, deleteRecord, saveReimbursementPlan, deleteReimbursementPlan, savePin, reorderPins, deletePin, savePreferences, restoreBackup, deduplicateImagesGlobally, mergeLanSnapshot, storeLanAsset, finalizeLanAssets, enqueueOcrImage, retryOcrJob, retryAllFailedOcrJobs, removeOcrJob, clearCompletedOcrJobs, cloudSyncAvailable, cloudSync, syncCloudNow, clearCloudSyncError])
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>
 }

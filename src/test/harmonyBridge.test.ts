@@ -10,7 +10,7 @@ import {
 import { lanSyncTransport } from '../services/lanSyncTransport'
 import { repository } from '../db/repository'
 import { getSecureCloudCredentials, removeSecureCloudCredentials, setSecureCloudCredentials } from '../services/secureCloudCredentials'
-import { synchronizeCloud, testCloudConnection } from '../services/cloudSync'
+import { clearCloudSessionCache, synchronizeCloud, testCloudConnection } from '../services/cloudSync'
 
 function mockBridge(): HarmonyBridgeApi {
   return {
@@ -46,6 +46,7 @@ function mockBridge(): HarmonyBridgeApi {
 
 afterEach(async () => {
   await lanSyncTransport.stop().catch(() => undefined)
+  clearCloudSessionCache()
   vi.unstubAllGlobals()
   delete window.CareJournalHarmony
 })
@@ -181,11 +182,11 @@ describe('HarmonyOS bridge', () => {
       const progress = vi.fn()
       await expect(synchronizeCloud(undefined, progress)).resolves.toMatchObject({ sent: 0, received: 2, cursor: 2 })
       expect(progress.mock.calls.map(([update]) => update)).toEqual(expect.arrayContaining([
-        { message: '正在获取云端变更列表', detail: '已合并 0 项' },
+        expect.objectContaining({ message: '正在获取云端变更列表' }),
         expect.objectContaining({ message: '正在下载本批云端条目', count: { done: 0, total: 2 } }),
         expect.objectContaining({ message: '正在下载本批云端条目', count: { done: 2, total: 2 } }),
-        { message: '正在合并到本机', detail: '本批 2 项；已合并 0 项' },
-        { message: '正在保存同步进度', detail: '已合并 2 项' },
+        expect.objectContaining({ message: '正在合并到本机', count: { done: 2, total: 2 } }),
+        expect.objectContaining({ message: '正在保存同步进度', count: { done: 2, total: 2 } }),
       ]))
       expect(await repository.listCloudOutbox()).toEqual([])
       expect((await repository.list<{ id: string; pendingSync?: boolean }>('asset'))[0]).toMatchObject({ id: asset.id, pendingSync: true })
@@ -212,7 +213,7 @@ describe('HarmonyOS bridge', () => {
       const block = path.searchParams.get('comp')
       if (block) updates.push(`request:${block}`)
       const data = url.endsWith('/login') ? { token: 'test-token' }
-        : url.endsWith('/blobs/upload') ? { url: 'https://blob.example.test/fixture' }
+        : url.endsWith('/blobs/upload') ? { url: 'https://blob.example.test/fixture', uploadMode: 'azure-block' }
         : method === 'POST' && url.endsWith('/sync') ? {
           committed: (JSON.parse(atob(body)).changes as { opId: string }[]).map(({ opId }) => ({ opId, seq: 1 })),
         } : { changes: [], serverCursor: 1, hasMore: false }
@@ -227,7 +228,7 @@ describe('HarmonyOS bridge', () => {
       expect(upload).toBeGreaterThan(-1)
       expect(updates.slice(upload, upload + 6)).toEqual([
         '正在上传附件:0/1', 'request:block', '正在确认附件已保存:1/1',
-        'request:blocklist', '正在向服务器提交本批变更', '已提交本批变更',
+        'request:blocklist', '正在向服务器提交本批变更:0/1', '已提交本批变更:1/1',
       ])
     } finally {
       for (const kind of ['asset', 'cloudOutbox', 'cloudSyncState'] as const) {

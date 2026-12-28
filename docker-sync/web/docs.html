@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CareJournal Cloud Sync API · Swagger Docs</title>
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.20.1/swagger-ui.css" />
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    body {
+      margin: 0;
+      background: #f8fafc;
+      color: #0f172a;
+    }
+    .topbar-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 20px;
+      background: #0f172a;
+      color: #f8fafc;
+      border-bottom: 1px solid #1e293b;
+    }
+    .topbar-banner h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+    }
+    .topbar-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 13px;
+    }
+    .topbar-links a {
+      color: #93c5fd;
+      text-decoration: none;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(147, 197, 253, 0.3);
+    }
+    .topbar-links a:hover {
+      background: rgba(147, 197, 253, 0.12);
+    }
+    #swagger-ui {
+      max-width: 1280px;
+      margin: 0 auto;
+    }
+    .fallback-box {
+      max-width: 980px;
+      margin: 24px auto;
+      padding: 20px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    }
+    .fallback-box pre {
+      overflow: auto;
+      padding: 14px;
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 8px;
+      font-size: 12px;
+      line-height: 1.5;
+      max-height: 70vh;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar-banner">
+    <h1>CareJournal Cloud Sync API · OpenAPI 3.0.3 (Swagger)</h1>
+    <nav class="topbar-links">
+      <a href="./openapi.yaml" target="_blank" rel="noopener">下载 openapi.yaml</a>
+      <a href="./health" target="_blank" rel="noopener">检查 /health</a>
+      <a href="./app/" target="_blank" rel="noopener">打开网页版 CareJournal</a>
+    </nav>
+  </header>
+  <main id="swagger-ui"></main>
+
+  <script>
+    (function () {
+      const specUrl = new URL('./openapi.yaml', window.location.href).toString();
+      const cdns = [
+        'https://unpkg.com/swagger-ui-dist@5.20.1/swagger-ui-bundle.js',
+        'https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.20.1/swagger-ui-bundle.js',
+      ];
+
+      function renderOfflineFallback() {
+        const root = document.getElementById('swagger-ui');
+        root.innerHTML = '<div class="fallback-box"><h2>离线模式：OpenAPI YAML 规范</h2><p>未能加载外部 Swagger UI 脚本（例如处于纯内网环境）。你可以直接下载 <a href="./openapi.yaml">openapi.yaml</a> 导入 Swagger Editor、Postman、Apifox 或 OpenAPI Generator，以下为规范原始内容：</p><pre id="raw-spec">加载中...</pre></div>';
+        fetch(specUrl)
+          .then(function (res) { return res.text(); })
+          .then(function (text) {
+            const pre = document.getElementById('raw-spec');
+            if (pre) pre.textContent = text;
+          })
+          .catch(function (err) {
+            const pre = document.getElementById('raw-spec');
+            if (pre) pre.textContent = '加载 openapi.yaml 失败：' + String(err);
+          });
+      }
+
+      function mountSwagger() {
+        if (!window.SwaggerUIBundle) {
+          renderOfflineFallback();
+          return;
+        }
+        window.SwaggerUIBundle({
+          url: specUrl,
+          dom_id: '#swagger-ui',
+          deepLinking: true,
+          displayRequestDuration: true,
+          persistAuthorization: true,
+          docExpansion: 'list',
+          defaultModelsExpandDepth: 1,
+          tryItOutEnabled: true,
+        });
+      }
+
+      function loadScript(index) {
+        if (index >= cdns.length) {
+          renderOfflineFallback();
+          return;
+        }
+        const script = document.createElement('script');
+        script.src = cdns[index];
+        script.async = true;
+        script.onload = mountSwagger;
+        script.onerror = function () { loadScript(index + 1); };
+        document.body.appendChild(script);
+      }
+
+      loadScript(0);
+    })();
+  </script>
+</body>
+</html>

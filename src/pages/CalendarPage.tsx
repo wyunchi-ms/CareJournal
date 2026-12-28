@@ -2,16 +2,17 @@ import { addMonths, eachDayOfInterval, endOfMonth, endOfWeek, format, isSameDay,
 import { zhCN } from 'date-fns/locale'
 import { CalendarDays, ChevronLeft, ChevronRight, Filter, Plus, Trash2 } from 'lucide-react'
 import { Fragment, useMemo, useRef, useState, type MouseEvent, type TouchEvent } from 'react'
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import { ChoicePicker, type ChoiceOption } from '../components/ChoicePicker'
 import { ConfirmSheet } from '../components/ConfirmSheet'
 import { HistoryCombobox } from '../components/HistoryCombobox'
 import { DetailEditButton, Modal } from '../components/Modal'
+import { RecordDetailModal, buildMriExams } from '../components/RecordDetailModal'
 import { SwipeableListItem } from '../components/SwipeableListItem'
 import { formatBodyMeasurements, selectCalendarEventLabels } from '../services/calendarEvents'
 import { buildTreatmentCourseEvents, getChemotherapyDayMedications, getChemotherapyTemplateDayPlans, summarizeChemotherapyMedications } from '../services/chemotherapy'
 import { useApp } from '../store/AppContext'
-import { CHEMOTHERAPY_DOSE_UNITS, EVENT_TYPES, MEDICATION_ADMINISTRATION_ROUTES, TREATMENT_PLAN_TYPES, newId, type BodyMeasurements, type ChemotherapyMedication, type EventType, type TreatmentEvent, type TreatmentPlanType } from '../types'
+import { CHEMOTHERAPY_DOSE_UNITS, EVENT_TYPES, MEDICATION_ADMINISTRATION_ROUTES, TREATMENT_PLAN_TYPES, newId, type BodyMeasurements, type ChemotherapyMedication, type EventType, type ExamRecord, type TreatmentEvent, type TreatmentPlanType } from '../types'
 
 const todayString = () => format(new Date(), 'yyyy-MM-dd')
 const calendarMonth = (value: string | null) => value && /^\d{4}-(0[1-9]|1[0-2])$/.test(value)
@@ -366,9 +367,8 @@ export function EventForm({ initialDate, event, hospitalHistory, departmentHisto
 }
 
 export function CalendarPage() {
-  const { events, vocabulary, deleteEvent } = useApp()
+  const { events, records = [], vocabulary, deleteEvent } = useApp()
   const location = useLocation()
-  const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const [month, setMonth] = useState(() => calendarMonth(searchParams.get('month')))
   const [selectedDate, setSelectedDate] = useState(() => calendarDate(searchParams.get('date')))
@@ -377,7 +377,14 @@ export function CalendarPage() {
     const id = searchParams.get('eventId')
     return id ? { mode: 'view', id } : null
   })
+  const [recordDialog, setRecordDialog] = useState<{ record: ExamRecord; editing: boolean } | null>(null)
   const openedEvent = eventDialog && eventDialog.mode !== 'new' ? events.find((event) => event.id === eventDialog.id) : undefined
+  const openedRecord = useMemo(() => {
+    if (!recordDialog) return undefined
+    const latest = records.find((record) => record.id === recordDialog.record.id)
+    return latest && latest.updatedAt >= recordDialog.record.updatedAt ? latest : recordDialog.record
+  }, [recordDialog, records])
+  const mriExams = useMemo(() => buildMriExams(records), [records])
   const [agendaEditMode, setAgendaEditMode] = useState(false)
   const [selectedAgendaIds, setSelectedAgendaIds] = useState<string[]>([])
   const [deletingAgendaIds, setDeletingAgendaIds] = useState<string[]>([])
@@ -460,10 +467,9 @@ export function CalendarPage() {
 
   function openEvent(event: TreatmentEvent) {
     const linkedRecordId = event.type === 'examination' ? event.linkedRecordIds[0] : undefined
-    if (linkedRecordId) {
-      navigate(`/records?recordId=${encodeURIComponent(linkedRecordId)}`, {
-        state: { recordDetailOrigin: `${location.pathname}${location.search}${location.hash}` },
-      })
+    const linkedRecord = linkedRecordId ? records.find((record) => record.id === linkedRecordId) : undefined
+    if (linkedRecord) {
+      setRecordDialog({ record: linkedRecord, editing: false })
       return
     }
     setEventDialog({ mode: 'view', id: event.id })
@@ -541,14 +547,14 @@ export function CalendarPage() {
           </div>
         </section>
         <section className="agenda card" aria-label="选中日期的事件">
-          <h2 className="sr-only">{format(parseISO(selectedDate), 'M月d日 EEEE', { locale: zhCN })}</h2>
+          <h2 key={selectedDate} className="agenda-date-heading">{format(parseISO(selectedDate), 'M月d日 EEEE', { locale: zhCN })}</h2>
           {agendaEditMode && <div className="list-edit-toolbar agenda-edit-toolbar" aria-label="批量管理病程事件">
             <label className="selection-control"><input type="checkbox" checked={selectedEvents.length > 0 && selectedEvents.every((event) => selectedAgendaIds.includes(event.id))} onChange={(event) => setSelectedAgendaIds(event.target.checked ? selectedEvents.map((item) => item.id) : [])} /><span>全选</span></label>
             <span>已选 {selectedAgendaIds.length} 项</span>
             <button type="button" className="button danger ghost" disabled={!selectedAgendaIds.length} onClick={() => setDeletingAgendaIds(selectedAgendaIds)}><Trash2 />删除</button>
             <button type="button" className="text-button" onClick={() => { setAgendaEditMode(false); setSelectedAgendaIds([]) }}>完成</button>
           </div>}
-          <div className="agenda-list">
+          <div key={`agenda-${selectedDate}`} className="agenda-list">
             {selectedEvents.length === 0 && <div className="empty-inline">
               <CalendarDaysIcon />
               <span>这一天还没有记录</span>
@@ -583,6 +589,17 @@ export function CalendarPage() {
       {(eventDialog?.mode === 'new' || (eventDialog?.mode === 'edit' && openedEvent)) && <Modal key="event-form" title={openedEvent ? '编辑病程事件' : '新建病程事件'} onClose={returnFromEventForm} wide>
         <EventForm initialDate={selectedDate} event={openedEvent} hospitalHistory={vocabulary.hospitals} departmentHistory={vocabulary.departments} onSaved={returnFromEventForm} onDeleted={closeEvent} />
       </Modal>}
+      {recordDialog && openedRecord && <RecordDetailModal
+        record={openedRecord}
+        editing={recordDialog.editing}
+        mriExams={mriExams}
+        onClose={() => setRecordDialog(null)}
+        onEdit={() => setRecordDialog((current) => current ? { ...current, editing: true } : null)}
+        onCancelEdit={() => setRecordDialog((current) => current ? { ...current, editing: false } : null)}
+        onSaved={(updated) => setRecordDialog({ record: updated, editing: false })}
+        onRecognized={(updated) => setRecordDialog((current) => current ? { ...current, record: updated } : null)}
+        onOpenRecord={(next) => setRecordDialog({ record: next, editing: false })}
+      />}
       {deletingAgendaIds.length > 0 && <ConfirmSheet
         title={deletingAgendaIds.length > 1 ? '批量删除病程事件' : '删除病程事件'}
         message={`确定删除选中的 ${deletingAgendaIds.length} 个病程事件吗？`}

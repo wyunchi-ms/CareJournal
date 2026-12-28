@@ -1,238 +1,1311 @@
-openapi: 3.1.0
+openapi: 3.0.3
 info:
-  title: CareJournal personal cloud sync
-  version: 1.0.0
+  title: CareJournal Cloud Sync API
+  version: 1.1.0
   description: |
-    Implement these API paths on your own HTTPS server. Users enter the server base URL
-    before /api/v1 in CareJournal. No Azure service is required. This protocol is for a
-    personal account; a multi-account implementation must isolate all data and URLs by
-    authenticated account, including journal sequence numbers and attachment access.
+    CareJournal 云同步协议（Protocol 1，完全存储无关）。任何语言/框架（Node.js、Go、Python/FastAPI、Rust、Java、PHP 等）
+    实现本规范的接口，均可直接作为 CareJournal 客户端（Android / Web / Desktop）的自建云同步后端。
 
-    Browser clients send cross-origin requests without cookies. Allow the web app's
-    exact Origin on OPTIONS and actual responses (including errors); allow GET, POST,
-    OPTIONS and the Authorization and Content-Type headers. The payload and attachment
-    URLs must also allow cross-origin GET (and PUT for uploads) from that Origin.
-    Never put a long-lived storage credential in a response. Use scoped, expiring URLs.
+    ## 1. 基础路径与接入约定
+    - 用户在客户端输入服务器基址 `{endpoint}`（支持 `https://` 与自建局域网/VM `http://`，不带 `/api/v1` 后缀）。
+    - 所有协议接口均位于 `{endpoint}/api/v1/...`。
+    - 本规范面向个人账号同步；若自行扩展为多账号服务，必须按认证后的用户严格隔离所有游标（`seq`）、实体、索引与附件访问权限。
+
+    ## 2. 存储无关传输模型（任意 URL / 后端直出）
+    客户端**不写死任何云存储厂商**（无需 Azure Blob，也无需强制 S3）。
+    上传/下载协商接口返回统一传输描述符（`url`、`uploadMode`、`method`、`headers`、`auth`、`expiresAt`）：
+    - **`url` 可以是任意地址**：
+      - 外部对象存储预签名 URL（如 AWS S3、Cloudflare R2、MinIO、阿里云 OSS、腾讯云 COS、Backblaze B2、Azure Blob SAS）；
+      - 或**后端自己存储并直接暴露的绝对/相对 URL**（如 `/api/v1/blobs/raw/{sha256}` 或 `https://your-vm.example/files/{sha256}?sig=...`）。相对路径会以服务器 `{endpoint}` 为基准解析。
+    - **`uploadMode`**（仅上传生效）：
+      - `put`（默认）：客户端直接发起单次 HTTP `PUT`（或 `method` 指定的 `POST`），请求体为原始二进制字节，携带 `Content-Type` 与服务端指定的 `headers`。
+      - `azure-block`（兼容模式）：仅用于 Azure Blob SAS（使用 `comp=block` + XML `comp=blocklist`）。旧版未声明 `uploadMode` 的 Azure Blob SAS 地址仍会被客户端自动识别兼容。
+    - **`auth`**：
+      - `none`（默认）：不附加账号 `Authorization` 头（适用于预签名 URL / query 签名 URL）。
+      - `bearer`：客户端自动附加 `Authorization: Bearer <token>`。出于安全考虑，**仅当解析后的 `url` 与服务器 `{endpoint}` 同源（origin 一致）时**才会附加 Bearer Token，跨源 URL 永远不会泄露账号凭据。
+
+    ## 3. 最小可行后端（MVP）与可选加速接口
+    - **必选（6 个接口即可完成完整双向同步与附件按需加载）**：
+      1. `GET /health`
+      2. `POST /login`
+      3. `GET /sync`
+      4. `POST /sync`
+      5. `POST /blobs/upload`
+      6. `GET /blobs/{assetId}`
+    - **推荐可选加速接口**（客户端自动探测，返回 `404`/`405` 时透明回退）：
+      - `GET /sync/status`（轻量游标检查，避免空拉取）
+      - `GET /sync/snapshot`（新设备首次全量快照，跳过历史变更与墓碑）
+      - `POST /blobs/upload-batch`（批量存在性去重 + 批量签发上传描述符）
+      - `POST /blobs/download-urls`（批量签发影像下载描述符，用于 DICOM 序列流式预取）
+      - `POST /records/query`（服务端检查报告多维检索，供独立网页检索页使用）
+    - **参考自托管存储路由**（仅当后端自行存盘并暴露 URL 时参考，可自由替换路径）：
+      - `PUT /blobs/raw/{sha256}`、`GET /blobs/raw/{sha256}`、`GET /entities/raw/{blobKey}`
+
+    ## 4. 浏览器端 CORS 要求
+    Web 客户端以无 Cookie 方式发起请求。若前端与 API 跨源部署：
+    - 在 `OPTIONS` 及所有响应（包括错误响应）上返回精确匹配的 `Access-Control-Allow-Origin`；
+    - 允许方法至少包含 `GET, POST, PUT, OPTIONS`；
+    - 允许请求头至少包含 `Authorization, Content-Type`（以及你在 `headers` 中自定义返回的头）；
+    - 对象存储或自暴露的附件/实体 URL 同样需要允许来自 Web Origin 的 `GET` 与 `PUT`。
+
 servers:
   - url: /api/v1
+    description: 当前服务同源基址（Swagger UI Try-it-out 默认使用）
+  - url: http://localhost:8787/api/v1
+    description: Docker 单机版默认本地地址
+  - url: https://{host}/api/v1
+    description: 自定义域名 HTTPS 部署
+    variables:
+      host:
+        default: sync.example.com
+
+tags:
+  - name: System
+    description: 健康检查与 OpenAPI 文档
+  - name: Auth
+    description: 登录鉴权与 Token 签发
+  - name: Sync
+    description: 实体日志增量同步、快照拉取与批量提交
+  - name: Blobs
+    description: 附件（影像/PDF/DICOM）内容寻址上传与下载协商（存储无关）
+  - name: Records
+    description: 服务端检查记录索引与筛选查询（可选）
+  - name: SelfHostedStorage
+    description: 后端自存直出参考路由（Docker 单机版实现；第三方后端可改用任意自定义 URL 或 S3/R2/MinIO/OSS）
+
 security:
-  - bearer: []
+  - bearerAuth: []
+
 paths:
   /health:
     get:
+      tags: [System]
+      summary: 服务健康检查与能力探测
       operationId: cloudHealth
       security: []
+      description: |
+        客户端配置或连接服务器前可调用此接口确认协议版本（`protocol: 1`）以及服务端支持的可选能力集合。
       responses:
         '200':
-          description: The server implements protocol 1.
+          description: 服务正常，返回协议版本与可选能力标志。
           content:
             application/json:
               schema:
-                type: object
-                required: [status, protocol]
-                properties:
-                  status: { const: ok }
-                  protocol: { const: 1 }
+                $ref: '#/components/schemas/HealthResponse'
+              example:
+                status: ok
+                protocol: 1
+                serverTime: '2026-08-01T08:00:00.000Z'
+                capabilities:
+                  inlinePayload: true
+                  compactPull: true
+                  snapshot: true
+                  syncStatus: true
+                  batchBlobDownload: true
+                  batchBlobUpload: true
+                  blobDedup: true
+                  pushServerCursor: true
+                  transferDescriptor: true
+
+  /openapi.yaml:
+    get:
+      tags: [System]
+      summary: 获取原始 OpenAPI 3.0.3 YAML 规范
+      operationId: getOpenApiSpec
+      security: []
+      responses:
+        '200':
+          description: OpenAPI 3.0.3 YAML 文档
+          content:
+            application/yaml:
+              schema:
+                type: string
+
+  /docs:
+    get:
+      tags: [System]
+      summary: 交互式 Swagger UI 文档页面
+      operationId: getSwaggerDocs
+      security: []
+      responses:
+        '200':
+          description: Swagger UI HTML 页面
+          content:
+            text/html:
+              schema:
+                type: string
+
   /login:
     post:
+      tags: [Auth]
+      summary: 用户名密码登录并换取 Bearer Token
       operationId: login
       security: []
+      description: |
+        验证用户名与密码，签发绑定账号的短期 Bearer Token（建议支持限流，失败多次返回 `429`）。
+        客户端收到 `401` 时会自动尝试静默重新登录刷新 Token。
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [username, password]
-              properties:
-                username: { type: string, minLength: 1 }
-                password: { type: string, minLength: 1, format: password }
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              username: alice
+              password: correct-horse-battery-staple
       responses:
         '200':
-          description: An opaque bearer token, scoped to this account.
+          description: 登录成功，返回 Bearer Token 与过期时间。
           content:
             application/json:
               schema:
-                type: object
-                required: [token]
-                properties:
-                  token: { type: string, minLength: 1 }
-                  expiresIn: { type: integer, minimum: 1, description: Lifetime in seconds. }
-        '401': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
-  /sync:
+                $ref: '#/components/schemas/LoginResponse'
+              example:
+                token: eyJzdWIiOiJhbGljZSIsImV4cCI6MTc5MDAwMDAwMH0.signature
+                expiresIn: 43200
+                expiresAt: '2026-08-01T20:00:00.000Z'
+                capabilities:
+                  inlinePayload: true
+                  compactPull: true
+                  snapshot: true
+                  syncStatus: true
+                  batchBlobDownload: true
+                  batchBlobUpload: true
+                  blobDedup: true
+                  pushServerCursor: true
+                  transferDescriptor: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /sync/status:
     get:
-      operationId: pullChanges
+      tags: [Sync]
+      summary: 轻量同步游标检查（可选加速）
+      operationId: getSyncStatus
       description: |
-        Return account journal changes with seq greater than cursor in strictly ascending
-        order. Never return an empty page while older changes are still available.
-        Live pointers contain a short-lived URL for the JSON payload; there is no
-        payload URL on a tombstone. Payload URLs must not require the API bearer token.
+        仅返回当前云端最新日志序号 `serverCursor` 与落后条数，不读取任何实体内容。
+        适用于后台轮询或启动快速检查。若后端未实现，返回 `404` 即可，客户端会回退到 `GET /sync`。
       parameters:
         - in: query
           name: cursor
-          schema: { type: integer, minimum: 0, default: 0 }
+          description: 客户端当前已同步到的最新 `seq` 游标。
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: 当前云端同步状态。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncStatusResponse'
+              example:
+                serverCursor: 42
+                hasChanges: true
+                behindCount: 5
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /sync/snapshot:
+    get:
+      tags: [Sync]
+      summary: 分页拉取当前存活实体快照（可选加速）
+      operationId: pullSnapshot
+      description: |
+        供新设备首次同步（`cursor == 0`）使用，直接按分页扫描当前存活实体的最新版本，跳过历史中间版本与已删除墓碑。
+
+        **一致性约定**：
+        - 扫描前记录 `serverCursor`，扫描后记录 `headCursor`。
+        - 若多页拉取结束后发现 `headCursor > 首页 serverCursor`，客户端会再调用一次 `GET /sync?cursor={首页 serverCursor}` 补齐期间并发写入的增量。
+        - 若后端未实现此接口，返回 `404`，客户端会自动回退至 `GET /sync?cursor=0`。
+      parameters:
+        - in: query
+          name: cursorToken
+          description: 上一页返回的 `nextCursor` 分页令牌（由后端定义的不透明令牌）。
+          schema:
+            type: string
+            example: entity:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         - in: query
           name: limit
-          schema: { type: integer, minimum: 1, maximum: 500, default: 200 }
+          description: 每页最大实体数量（1~500）。
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 200
+        - in: query
+          name: includePayload
+          description: 是否尽量在响应中内联小体积实体 JSON（过大实体仍可回落到 `payloadUrl`）。
+          schema:
+            type: boolean
+            default: true
+        - in: query
+          name: includeDeleted
+          description: 是否包含墓碑记录。
+          schema:
+            type: boolean
+            default: false
+        - in: query
+          name: kinds
+          description: 逗号分隔的实体类型白名单（如 `record,event`）。
+          schema:
+            type: string
+            example: record,event,asset
       responses:
         '200':
-          description: A page of changes and the journal head.
+          description: 一页当前实体快照。
           content:
             application/json:
               schema:
-                type: object
-                required: [changes, serverCursor, hasMore]
-                properties:
-                  changes:
-                    type: array
-                    items: { $ref: '#/components/schemas/ChangePointer' }
-                  serverCursor: { type: integer, minimum: 0 }
-                  hasMore: { type: boolean }
-        '401': { $ref: '#/components/responses/Error' }
+                $ref: '#/components/schemas/SnapshotResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /sync:
+    get:
+      tags: [Sync]
+      summary: 按游标增量拉取变更日志（必选）
+      operationId: pullChanges
+      description: |
+        按 `seq` 严格升序返回所有 `seq > cursor` 的账号变更记录。
+        - `includePayload=true` 时，后端可将较小实体直接内联在 `payload` 字段中以减少额外 HTTP 请求；较大实体（或未开启内联时）返回 `payloadUrl`（支持任意绝对或相对 URL，并可配合 `payloadHeaders`/`payloadAuth`）。
+        - `compact=true` 时，同一页内对同一 `(kind, id)` 的多次变更可折叠为最新一条，但 `lastSeq` 仍须推进到本页实际扫描到的最大 `seq`。
+        - 传入 `excludeDeviceId` 时，可跳过该设备自己刚推送的变更以节省流量，同时 `lastSeq` 仍须向前推进。
+      parameters:
+        - in: query
+          name: cursor
+          description: 上次已消费的最大日志序号 `seq`。
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - in: query
+          name: limit
+          description: 本次最多返回的变更条数（1~500）。
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 200
+        - in: query
+          name: includePayload
+          description: 是否内联实体 JSON（建议支持以大幅降低 RTT）。
+          schema:
+            type: boolean
+            default: false
+        - in: query
+          name: compact
+          description: 是否合并同页重复实体变更。
+          schema:
+            type: boolean
+            default: false
+        - in: query
+          name: excludeDeviceId
+          description: 跳过指定设备推送的回声变更。
+          schema:
+            $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: 增量变更分页结果与云端当前头游标。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PullChangesResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
     post:
+      tags: [Sync]
+      summary: 批量提交本地实体变更（必选）
       operationId: pushChanges
       description: |
-        Persist each accepted change and its journal pointer before acknowledging it.
-        Retries of the same (deviceId, opId) return the original sequence without
-        creating a duplicate change. Preserve payload properties you do not recognize.
+        原子持久化客户端提交的最多 100 条实体变更或删除墓碑，为每条新增变更分配全局严格递增的整数 `seq`。
+
+        **幂等性要求（重要）**：
+        - `(deviceId, opId)` 必须幂等：重复提交同一 `opId` 时不得重复写入日志，直接返回原先已分配的 `seq`。
+        - **未知字段透传**：后端必须原样保留 `payload` 中不认识的扩展属性，确保新版客户端字段不被丢失。
+        - **跳过冗余拉取优化**：若请求携带 `lastCursor`，后端可计算并返回 `hasRemoteChanges`——当且仅当 `(lastCursor, serverCursor]` 区间内全是本次提交分配的连续序号时为 `false`，客户端即可直接将游标推进至 `serverCursor` 并跳过后续 `GET /sync`。
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [deviceId, changes]
-              properties:
-                deviceId: { $ref: '#/components/schemas/Id' }
-                changes:
-                  type: array
-                  maxItems: 100
-                  items: { $ref: '#/components/schemas/Change' }
+              $ref: '#/components/schemas/PushChangesRequest'
+            example:
+              deviceId: dev-android-01
+              lastCursor: 42
+              changes:
+                - opId: op-01j9abc
+                  kind: record
+                  id: rec-20260801-01
+                  updatedAt: '2026-08-01T08:10:00.000Z'
+                  payload:
+                    id: rec-20260801-01
+                    reportType: 头颅MRI
+                    sampleDate: '2026-08-01'
+                    hospital: 协和医院
+                    images: []
+                    indicators: []
+                    linkedEventIds: []
+                    createdAt: '2026-08-01T08:10:00.000Z'
+                    updatedAt: '2026-08-01T08:10:00.000Z'
       responses:
         '200':
-          description: Durable acknowledgements for the submitted operations.
+          description: 已持久化提交的操作确认及最新云端游标。
           content:
             application/json:
               schema:
-                type: object
-                required: [committed]
-                properties:
-                  committed:
-                    type: array
-                    items:
-                      type: object
-                      required: [opId, seq]
-                      properties:
-                        opId: { $ref: '#/components/schemas/Id' }
-                        seq: { type: integer, minimum: 1 }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
+                $ref: '#/components/schemas/PushChangesResponse'
+              example:
+                committed:
+                  - opId: op-01j9abc
+                    seq: 43
+                serverCursor: 43
+                hasRemoteChanges: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
   /blobs/upload:
     post:
+      tags: [Blobs]
+      summary: 协商单个附件上传地址（必选，存储无关）
       operationId: prepareAssetUpload
       description: |
-        Return an HTTPS URL scoped to writing the specified attachment. Protocol 1
-        clients use Azure-compatible block semantics even on other storage services:
-        PUT to url with comp=block and blockid=<base64 ID> sends raw bytes.
-        PUT with comp=blocklist sends an XML BlockList with ordered Latest elements
-        and the attachment MIME in x-ms-blob-content-type. Commit exactly those
-        blocks as the object's original bytes, atomically, before returning success.
-        Accept a previously uploaded block ID on retry. For browser transfers, allow
-        PUT, content-type, x-ms-version, and x-ms-blob-content-type in CORS.
+        根据内容寻址标识 `assetId`（`sha256:<64位小写十六进制>`）和 `mimeType` 返回一个上传目标描述符。
+
+        - **任意存储均可**：可返回 S3/R2/MinIO/OSS 预签名 PUT URL，也可返回后端自托管的上传路由（例如相对路径 `/api/v1/blobs/raw/<sha256>` 配合 `auth: "bearer"`，或带临时签名参数的 URL）。
+        - **秒传去重**：若云端已存有相同 `sha256` 附件，返回 `alreadyExists: true`（或 `exists: true`），客户端会直接跳过二进制上传。
+        - **默认上传方式**：`uploadMode` 缺省或为 `put` 时，客户端向 `url` 发送单次 `PUT`（或 `method` 指定的 `POST`），Body 为原始二进制字节，带 `Content-Type: <mimeType>` 及 `headers`。
+        - 仅当后端使用 Azure Blob SAS 且需分块提交时，设置 `uploadMode: "azure-block"`。
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [assetId, mimeType]
-              properties:
-                assetId: { $ref: '#/components/schemas/AssetId' }
-                mimeType: { type: string, example: application/dicom }
+              $ref: '#/components/schemas/BlobUploadRequest'
+            example:
+              assetId: sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+              mimeType: application/dicom
       responses:
-        '200': { $ref: '#/components/responses/AssetUrl' }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
+        '200':
+          description: 附件上传传输描述符。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadTransferTarget'
+              examples:
+                selfHostedBackendRelative:
+                  summary: 后端自托管存储（相对路径 + Bearer 鉴权）
+                  value:
+                    url: /api/v1/blobs/raw/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                    uploadMode: put
+                    method: PUT
+                    auth: bearer
+                    alreadyExists: false
+                    blobName: assets/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                s3OrMinioPresigned:
+                  summary: 外部对象存储（S3 / R2 / MinIO / OSS 预签名 PUT）
+                  value:
+                    url: https://s3.example.com/carejournal/assets/e3b0c442...?X-Amz-Signature=deadbeef
+                    uploadMode: put
+                    method: PUT
+                    auth: none
+                    expiresAt: '2026-08-01T09:00:00.000Z'
+                    alreadyExists: false
+                azureBlobSas:
+                  summary: Azure Blob SAS 分块上传兼容模式
+                  value:
+                    url: https://account.blob.core.windows.net/carejournal/assets/e3b0c442...?sp=cw&sr=b&sig=...
+                    uploadMode: azure-block
+                    auth: none
+                    expiresAt: '2026-08-01T09:00:00.000Z'
+                    alreadyExists: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /blobs/upload-batch:
+    post:
+      tags: [Blobs]
+      summary: 批量附件去重与上传地址协商（可选加速）
+      operationId: prepareBatchAssetUploads
+      description: |
+        单次请求检查最多 100 个内容寻址附件是否已存在于云端，并仅为尚不存在的附件返回上传传输描述符。
+        若后端未实现，返回 `404`/`405`，客户端会自动回退到逐个调用 `POST /blobs/upload`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchUploadRequest'
+      responses:
+        '200':
+          description: 以 `assetId` 为键的去重结果与上传描述符映射。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchUploadResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
   /blobs/{assetId}:
     get:
+      tags: [Blobs]
+      summary: 协商单个附件下载地址（必选，存储无关）
       operationId: prepareAssetDownload
-      description: Return a scoped URL that serves the original bytes with the correct Content-Type.
+      description: |
+        返回可用于 `GET` 拉取附件原始二进制字节的传输描述符。
+        `url` 可以是任意外部预签名地址，也可以是后端自托管的绝对/相对下载路由（配合 `auth: "bearer"` 或签名参数）。
       parameters:
         - in: path
           name: assetId
           required: true
-          schema: { $ref: '#/components/schemas/AssetId' }
+          description: 附件标识（URL 编码后的 `sha256:<64位十六进制>`）。
+          schema:
+            $ref: '#/components/schemas/AssetId'
       responses:
-        '200': { $ref: '#/components/responses/AssetUrl' }
-        '401': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
+        '200':
+          description: 附件下载传输描述符。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DownloadTransferTarget'
+              examples:
+                selfHostedSigned:
+                  summary: 后端自托管签名下载 URL
+                  value:
+                    url: /api/v1/blobs/raw/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855?exp=1790003600&sig=abc123
+                    auth: none
+                    expiresAt: '2026-08-01T09:00:00.000Z'
+                    size: 524288
+                    mimeType: application/dicom
+                selfHostedBearer:
+                  summary: 后端自托管相对路径 + Bearer 鉴权
+                  value:
+                    url: /api/v1/blobs/raw/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                    auth: bearer
+                    size: 524288
+                    mimeType: application/dicom
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /blobs/download-urls:
+    post:
+      tags: [Blobs]
+      summary: 批量协商附件下载地址（可选加速）
+      operationId: prepareBatchAssetDownloads
+      description: |
+        单次请求批量获取最多 250 个附件的下载传输描述符，用于 DICOM 多帧/多序列按需流式加载。
+        - `checkExists=false`（默认）时可跳过逐个存在性检查直接签发地址，延迟最低；
+        - `checkExists=true` 时将不存在的 `assetId` 填入 `missing`，并为存在的附件补充 `size` 和 `mimeType`。
+        若后端未实现，返回 `404`/`405`，客户端会自动回退到 `GET /blobs/{assetId}`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchDownloadRequest'
+      responses:
+        '200':
+          description: 以 `assetId` 为键的下载描述符映射及缺失列表。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchDownloadResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /records/query:
+    post:
+      tags: [Records]
+      summary: 服务端检查记录多条件检索（可选）
+      operationId: queryRecords
+      description: |
+        按日期范围、报告类型、医院、科室、影像模态（`MRI`/`CT`/`US`/`XR`/`PET`/`SPECT`）、关键词、是否含附件/DICOM 分页检索检查记录摘要。
+        支持延迟回填索引的后端在索引尚未追平日志时可返回 `202 Accepted`（含 `ready: false` 及进度），客户端可短暂等待后重试。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecordQueryRequest'
+            example:
+              from: '2025-01-01'
+              to: '2026-12-31'
+              modality: MRI
+              hasDicom: true
+              limit: 20
+      responses:
+        '200':
+          description: 检查记录检索结果页。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordQueryResponse'
+        '202':
+          description: 服务端索引正在异步追平日志，客户端稍后重试。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordIndexPendingResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /blobs/raw/{sha256}:
+    put:
+      tags: [SelfHostedStorage]
+      summary: '[参考实现] 后端直接接收附件二进制流上传'
+      operationId: uploadRawBlob
+      description: |
+        **非协议强制路由**（仅供自托管后端参考，如 `docker-sync` 单机版）。
+        当 `/blobs/upload` 返回 `{ "url": "/api/v1/blobs/raw/{sha256}", "uploadMode": "put", "auth": "bearer" }` 或带 `?exp=...&sig=...` 的签名地址时，
+        客户端将直接向该地址 `PUT` 原始二进制字节流。服务端流式计算 SHA-256 并校验与路径 `{sha256}` 一致后原子落盘。
+      parameters:
+        - in: path
+          name: sha256
+          required: true
+          schema:
+            $ref: '#/components/schemas/Sha256Hex'
+        - in: query
+          name: exp
+          description: 可选签名 URL 过期时间戳（秒）。使用 Bearer 鉴权时可省略。
+          schema:
+            type: integer
+        - in: query
+          name: sig
+          description: 可选 HMAC-SHA256 签名。使用 Bearer 鉴权时可省略。
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '201':
+          description: 附件写入成功。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assetId:
+                    $ref: '#/components/schemas/AssetId'
+                  size:
+                    type: integer
+                    minimum: 0
+                  mimeType:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+    get:
+      tags: [SelfHostedStorage]
+      summary: '[参考实现] 后端直接流式输出附件原始二进制'
+      operationId: downloadRawBlob
+      description: |
+        **非协议强制路由**（仅供自托管后端参考，如 `docker-sync` 单机版）。
+        支持通过 `Authorization: Bearer <token>` 或查询参数签名（`?exp=...&sig=...`）鉴权，支持 HTTP `Range` 请求与 `ETag` 缓存。
+      parameters:
+        - in: path
+          name: sha256
+          required: true
+          schema:
+            $ref: '#/components/schemas/Sha256Hex'
+        - in: query
+          name: exp
+          schema:
+            type: integer
+        - in: query
+          name: sig
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 原始附件二进制内容（附带正确的 `Content-Type`）。
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: 部分内容响应（当客户端发送 `Range` 头时）。
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /entities/raw/{blobKey}:
+    get:
+      tags: [SelfHostedStorage]
+      summary: '[参考实现] 后端直接提供超大实体 JSON 下载'
+      operationId: downloadRawEntity
+      description: |
+        **非协议强制路由**（仅供自托管后端参考，如 `docker-sync` 单机版）。
+        当 `GET /sync` 或 `GET /sync/snapshot` 未内联实体时，`payloadUrl` 可指向该路由。
+      parameters:
+        - in: path
+          name: blobKey
+          required: true
+          description: 实体文件相对键（例如 `entities/record/<idHash>/<digest>.json`）。
+          schema:
+            type: string
+        - in: query
+          name: exp
+          schema:
+            type: integer
+        - in: query
+          name: sig
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 实体 JSON 文档。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntityPayload'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
 components:
   securitySchemes:
-    bearer: { type: http, scheme: bearer }
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: Token
+      description: 通过 `POST /api/v1/login` 获取的 Bearer Token。
+
   responses:
-    Error:
-      description: Request failed.
+    BadRequest:
+      description: 请求参数或 JSON 结构无效。
       content:
         application/json:
           schema:
-            type: object
-            required: [error]
-            properties:
-              error: { type: string }
-    AssetUrl:
-      description: A temporary URL for the requested attachment.
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: 无效的请求参数
+    Unauthorized:
+      description: 缺少 Bearer Token、Token 已过期、签名无效或用户名密码错误。
       content:
         application/json:
           schema:
-            type: object
-            required: [url]
-            properties:
-              url: { type: string, format: uri }
-              blobName: { type: string }
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: 请先登录云同步服务器
+    NotFound:
+      description: 请求的路由或云端资源不存在。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: 云端素材不存在
+    PayloadTooLarge:
+      description: 请求体或单个实体/附件超过服务端大小限制。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: Request body is too large
+    TooManyRequests:
+      description: 登录失败次数过多触发速率限制。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: 登录尝试过多，请稍后再试
+
   schemas:
-    Id: { type: string, pattern: '^[a-zA-Z0-9:_-]{1,220}$' }
-    AssetId: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: 面向用户或调试的人类可读错误说明。
+
+    Id:
+      type: string
+      pattern: '^[a-zA-Z0-9:_-]{1,220}$'
+      example: rec-20260801-01
+
+    Sha256Hex:
+      type: string
+      pattern: '^[a-f0-9]{64}$'
+      example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+    AssetId:
+      type: string
+      pattern: '^sha256:[a-f0-9]{64}$'
+      example: sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+    MimeType:
+      type: string
+      pattern: '^[a-zA-Z0-9.+-]{1,127}/[a-zA-Z0-9.+-]{1,127}$'
+      example: application/dicom
+
     Kind:
       type: string
-      enum: [event, chemotherapyTemplate, record, pin, reimbursementPlan, asset]
+      enum:
+        - event
+        - chemotherapyTemplate
+        - record
+        - pin
+        - reimbursementPlan
+        - asset
+      description: |
+        CareJournal 同步实体类别：
+        - `event`：治疗日历事件（用药、化疗、复诊等）
+        - `chemotherapyTemplate`：化疗方案模板
+        - `record`：检查报告记录（含指标与图片/DICOM 引用）
+        - `pin`：图表指标置顶配置
+        - `reimbursementPlan`：报销计划/清单
+        - `asset`：附件元数据（同步时 `dataUrl` 置空，原始二进制通过 `/blobs/*` 存储）
+
+    TransferAuthMode:
+      type: string
+      enum: [none, bearer]
+      default: none
+      description: |
+        客户端访问目标 `url` 时是否附加同步 Bearer Token：
+        - `none`：不附加（适用于预签名 URL 或带 query 签名的直出 URL）
+        - `bearer`：附加 `Authorization: Bearer <token>`（客户端仅对与 `{endpoint}` 同源的 URL 生效，跨源不发送）
+
+    BlobUploadMode:
+      type: string
+      enum: [put, azure-block]
+      default: put
+      description: |
+        附件上传协议：
+        - `put`（默认）：单次 HTTP PUT（或 `method` 指定的 POST）发送原始二进制字节，适配自建后端、S3、R2、MinIO、OSS 等。
+        - `azure-block`：Azure Blob BlockList 分块提交协议（`comp=block` + `comp=blocklist`）。
+
+    Capabilities:
+      type: object
+      description: 服务端声明支持的增量扩展能力（全部可选）。
+      properties:
+        inlinePayload:
+          type: boolean
+          description: 支持 `GET /sync?includePayload=true` 内联实体 JSON。
+        compactPull:
+          type: boolean
+          description: 支持 `GET /sync?compact=true` 折叠同页重复变更。
+        snapshot:
+          type: boolean
+          description: 支持 `GET /sync/snapshot` 新设备快速快照。
+        syncStatus:
+          type: boolean
+          description: 支持 `GET /sync/status` 轻量游标探测。
+        batchBlobDownload:
+          type: boolean
+          description: 支持 `POST /blobs/download-urls` 批量下载协商。
+        batchBlobUpload:
+          type: boolean
+          description: 支持 `POST /blobs/upload-batch` 批量上传协商。
+        blobDedup:
+          type: boolean
+          description: 支持基于 `sha256` 的附件存在性去重秒传。
+        pushServerCursor:
+          type: boolean
+          description: 支持 `POST /sync` 返回 `serverCursor` 与 `hasRemoteChanges`。
+        transferDescriptor:
+          type: boolean
+          description: 支持显式返回存储无关传输描述符（`uploadMode`/`method`/`headers`/`auth`）。
+
+    HealthResponse:
+      type: object
+      required: [status, protocol]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        protocol:
+          type: integer
+          enum: [1]
+        serverTime:
+          type: string
+          format: date-time
+        capabilities:
+          $ref: '#/components/schemas/Capabilities'
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 1
+        password:
+          type: string
+          minLength: 1
+          format: password
+
+    LoginResponse:
+      type: object
+      required: [token]
+      properties:
+        token:
+          type: string
+          minLength: 1
+        expiresIn:
+          type: integer
+          minimum: 1
+          description: Token 有效期（秒）。
+        expiresAt:
+          type: string
+          format: date-time
+        capabilities:
+          $ref: '#/components/schemas/Capabilities'
+
+    SyncStatusResponse:
+      type: object
+      required: [serverCursor, hasChanges, behindCount]
+      properties:
+        serverCursor:
+          type: integer
+          minimum: 0
+        hasChanges:
+          type: boolean
+        behindCount:
+          type: integer
+          minimum: 0
+
     EntityPayload:
       type: object
       required: [id]
       description: |
-        An opaque CareJournal entity. Its id must equal the journal id. The reference
-        models are in src/types.ts. Do not retain client-local file paths or use
-        embedded Base64 in place of attachment objects.
+        CareJournal 实体 JSON（参考仓库 `src/types.ts`）。
+        要求 `payload.id === change.id`，且服务端应原样透传所有未知字段。
+        `asset` 实体在云端同步时不包含内联 Base64（`dataUrl` 为空字符串），真实文件字节经 `/blobs/*` 接口存取。
       properties:
-        id: { $ref: '#/components/schemas/Id' }
+        id:
+          $ref: '#/components/schemas/Id'
       additionalProperties: true
+
     Change:
       type: object
       required: [opId, kind, id, updatedAt]
+      description: |
+        一条写入或删除操作：
+        - 写入/更新时提供 `payload`，不提供 `deletedAt`；
+        - 删除墓碑时提供 `deletedAt`，不提供 `payload`。
       properties:
-        opId: { $ref: '#/components/schemas/Id' }
-        kind: { $ref: '#/components/schemas/Kind' }
-        id: { $ref: '#/components/schemas/Id' }
-        updatedAt: { type: string, format: date-time }
-        deletedAt: { type: string, format: date-time }
-        payload: { $ref: '#/components/schemas/EntityPayload' }
-      oneOf:
-        - required: [deletedAt]
-          not: { required: [payload] }
-        - required: [payload]
-          not: { required: [deletedAt] }
+        opId:
+          $ref: '#/components/schemas/Id'
+        kind:
+          $ref: '#/components/schemas/Kind'
+        id:
+          $ref: '#/components/schemas/Id'
+        updatedAt:
+          type: string
+          format: date-time
+        deletedAt:
+          type: string
+          format: date-time
+        payload:
+          $ref: '#/components/schemas/EntityPayload'
+
     ChangePointer:
       type: object
       required: [seq, kind, id, deleted, updatedAt]
       properties:
-        seq: { type: integer, minimum: 1 }
-        kind: { $ref: '#/components/schemas/Kind' }
-        id: { $ref: '#/components/schemas/Id' }
-        updatedAt: { type: string, format: date-time, description: For tombstones this is the deletion time. }
-        deleted: { type: boolean }
-        payloadUrl: { type: string, format: uri }
-      if:
-        properties:
-          deleted: { const: false }
-      then:
-        required: [payloadUrl]
+        seq:
+          type: integer
+          minimum: 1
+        kind:
+          $ref: '#/components/schemas/Kind'
+        id:
+          $ref: '#/components/schemas/Id'
+        updatedAt:
+          type: string
+          format: date-time
+          description: 存活实体为更新时间，墓碑记录为删除时间。
+        deleted:
+          type: boolean
+        blobName:
+          type: string
+          description: 可选服务端内部实体存储路径提示（仅供调试）。
+        payload:
+          $ref: '#/components/schemas/EntityPayload'
+        payloadUrl:
+          type: string
+          description: |
+            未内联 `payload` 时的实体 JSON 下载地址。支持任意绝对 HTTP(S) URL 或相对于 `{endpoint}` 的路径。
+        payloadHeaders:
+          type: object
+          additionalProperties:
+            type: string
+          description: 拉取 `payloadUrl` 时需附加的可选自定义 HTTP 头。
+        payloadAuth:
+          $ref: '#/components/schemas/TransferAuthMode'
+
+    SnapshotResponse:
+      type: object
+      required: [items, serverCursor, headCursor, hasMore, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangePointer'
+        serverCursor:
+          type: integer
+          minimum: 0
+          description: 扫描前捕获的日志头游标。
+        headCursor:
+          type: integer
+          minimum: 0
+          description: 扫描后捕获的日志头游标。
+        totalItems:
+          type: integer
+          minimum: 0
+          description: 可选：首页返回的存活实体总数，用于客户端精确展示首次同步进度条。
+        hasMore:
+          type: boolean
+        nextCursor:
+          type: string
+          nullable: true
+          description: 下一页的 `cursorToken`；无更多数据时为 `null`。
+
+    PullChangesResponse:
+      type: object
+      required: [changes, serverCursor, hasMore]
+      properties:
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangePointer'
+        serverCursor:
+          type: integer
+          minimum: 0
+        lastSeq:
+          type: integer
+          minimum: 0
+          description: 本页实际推进到的最大日志序号（即便页内变更被 `excludeDeviceId` 过滤）。
+        hasMore:
+          type: boolean
+
+    PushChangesRequest:
+      type: object
+      required: [deviceId, changes]
+      properties:
+        deviceId:
+          $ref: '#/components/schemas/Id'
+        lastCursor:
+          type: integer
+          minimum: 0
+          description: 客户端推送前本地已知的最新游标，用于服务端计算 `hasRemoteChanges`。
+        changes:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Change'
+
+    PushChangesResponse:
+      type: object
+      required: [committed]
+      properties:
+        committed:
+          type: array
+          items:
+            type: object
+            required: [opId, seq]
+            properties:
+              opId:
+                $ref: '#/components/schemas/Id'
+              seq:
+                type: integer
+                minimum: 1
+        serverCursor:
+          type: integer
+          minimum: 0
+        hasRemoteChanges:
+          type: boolean
+          description: 若为 `false`，表明本地无需紧接着再次拉取 `GET /sync`。
+
+    BlobUploadRequest:
+      type: object
+      required: [assetId, mimeType]
+      properties:
+        assetId:
+          $ref: '#/components/schemas/AssetId'
+        mimeType:
+          $ref: '#/components/schemas/MimeType'
+
+    UploadTransferTarget:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          description: 任意绝对 HTTP(S) URL 或相对于服务器 `{endpoint}` 的路径（如 `/api/v1/blobs/raw/<sha256>`）。
+        uploadMode:
+          $ref: '#/components/schemas/BlobUploadMode'
+        method:
+          type: string
+          enum: [PUT, POST]
+          default: PUT
+          description: '当 `uploadMode=put` 时使用的 HTTP 方法，默认 `PUT`。'
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: 上传请求需额外附加的 HTTP 头（例如 S3 签名头、自定义校验头）。
+        auth:
+          $ref: '#/components/schemas/TransferAuthMode'
+        blobName:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+        alreadyExists:
+          type: boolean
+          description: 为 `true` 时表示云端已存在该内容寻址附件，客户端直接跳过上传。
+        exists:
+          type: boolean
+          description: 与 `alreadyExists` 等价的布尔别名。
+
+    BatchUploadRequest:
+      type: object
+      required: [assets]
+      properties:
+        assets:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/BlobUploadRequest'
+
+    BatchUploadItem:
+      type: object
+      required: [exists]
+      properties:
+        exists:
+          type: boolean
+          description: 为 `true` 时表示已存在，可省略 `url`。
+        blobName:
+          type: string
+        url:
+          type: string
+          description: 当 `exists=false` 时提供的上传目标地址（绝对或相对路径）。
+        uploadMode:
+          $ref: '#/components/schemas/BlobUploadMode'
+        method:
+          type: string
+          enum: [PUT, POST]
+          default: PUT
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        auth:
+          $ref: '#/components/schemas/TransferAuthMode'
+        expiresAt:
+          type: string
+          format: date-time
+
+    BatchUploadResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/BatchUploadItem'
+
+    DownloadTransferTarget:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          description: 任意绝对 HTTP(S) URL 或相对于服务器 `{endpoint}` 的路径。
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: 下载时需附加的可选自定义 HTTP 头。
+        auth:
+          $ref: '#/components/schemas/TransferAuthMode'
+        expiresAt:
+          type: string
+          format: date-time
+        size:
+          type: integer
+          minimum: 0
+        mimeType:
+          type: string
+
+    BatchDownloadRequest:
+      type: object
+      required: [assetIds]
+      properties:
+        assetIds:
+          type: array
+          minItems: 1
+          maxItems: 250
+          items:
+            $ref: '#/components/schemas/AssetId'
+        checkExists:
+          type: boolean
+          default: false
+
+    BatchDownloadResponse:
+      type: object
+      required: [urls, missing]
+      properties:
+        urls:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/DownloadTransferTarget'
+        missing:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssetId'
+
+    RecordQueryRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        from:
+          type: string
+          format: date
+          example: '2025-01-01'
+        to:
+          type: string
+          format: date
+          example: '2026-12-31'
+        type:
+          type: string
+          maxLength: 200
+        hospital:
+          type: string
+          maxLength: 200
+        department:
+          type: string
+          maxLength: 200
+        modality:
+          type: string
+          description: 支持 `MRI`/`CT`/`US`/`XR`/`PET`/`SPECT` 或常见中文简称（如 `核磁`、`超声`）。
+          example: MRI
+        keyword:
+          type: string
+          maxLength: 200
+          description: 空格分隔的多关键词匹配（匹配报告类型、检查项目、部位、医院、科室、指标名）。
+        hasAttachment:
+          type: boolean
+        hasDicom:
+          type: boolean
+        cursor:
+          type: string
+          description: 上一页返回的 `nextCursor`。
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+
+    RecordSummary:
+      type: object
+      required:
+        - id
+        - sampleDate
+        - reportType
+        - normalizedReportType
+        - hospital
+        - department
+        - modality
+        - attachmentCount
+        - hasDicom
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        sampleDate:
+          type: string
+          description: 检查日期 `YYYY-MM-DD`（缺失时为空字符串）。
+        reportType:
+          type: string
+        normalizedReportType:
+          type: string
+        examTitle:
+          type: string
+        bodyRegion:
+          type: string
+        hospital:
+          type: string
+        department:
+          type: string
+        modality:
+          type: string
+        attachmentCount:
+          type: integer
+          minimum: 0
+        hasDicom:
+          type: boolean
+
+    RecordQueryResponse:
+      type: object
+      required: [records, nextCursor]
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecordSummary'
+        nextCursor:
+          type: string
+          nullable: true
+
+    RecordIndexPendingResponse:
+      type: object
+      required: [indexedThrough, journalThrough, ready]
+      properties:
+        indexedThrough:
+          type: integer
+          minimum: 0
+        journalThrough:
+          type: integer
+          minimum: 0
+        ready:
+          type: boolean
+          enum: [false]

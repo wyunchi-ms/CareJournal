@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SettingsPage } from '../pages/SettingsPage'
 import { BackupPasswordRequiredError, exportAndroidBackupZip, exportBackup, importBackup, downloadBlob } from '../services/backup'
 import * as cloudSync from '../services/cloudSync'
+import { lanSyncTransport } from '../services/lanSyncTransport'
 import * as cloudCredentials from '../services/secureCloudCredentials'
 
 const { savePreferences, restoreBackup, cloudState } = vi.hoisted(() => ({
@@ -60,7 +61,9 @@ vi.mock('../store/AppContext', () => ({
 }))
 
 describe('SettingsPage', () => {
-  afterEach(() => {
+  afterEach(async () => {
+    await lanSyncTransport.stop()
+    delete window.CareJournalHarmony
     cleanup()
     window.location.hash = ''
     vi.restoreAllMocks()
@@ -87,18 +90,67 @@ describe('SettingsPage', () => {
       return result
     })
     render(<SettingsPage />)
-    fireEvent.click(screen.getByRole('button', { name: /个人云同步/ }))
+    expect(screen.queryByRole('button', { name: /个人云同步/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /云同步/ }))
     const button = screen.getByRole('button', { name: '立即云同步' })
     await waitFor(() => expect(button).toBeEnabled())
 
     fireEvent.click(button)
     expect(screen.getByRole('button', { name: '正在同步…' })).toBeDisabled()
     expect(screen.getByRole('status')).toHaveTextContent('已上传 2 / 4 个分块')
+    expect(screen.getByRole('status')).toHaveTextContent('50%')
     expect(screen.getByRole('progressbar', { name: '正在上传附件' })).toHaveAttribute('value', '2')
 
-    await act(async () => finish({ sent: 3, received: 5, cursor: 9, dicom: { ready: 12, failed: 1 } }))
+    await act(async () => finish({ sent: 3, received: 5, cursor: 9, skippedAssets: 0, dicom: { ready: 12, failed: 1 } }))
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent('DICOM 离线可用 12 张；1 张 DICOM 未缓存')
+  })
+
+  it('always shows an indeterminate progress bar when a sync phase does not know its total yet', async () => {
+    cloudState.enabled = true
+    vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('android')
+    vi.spyOn(cloudCredentials, 'getSecureCloudCredentials').mockResolvedValue(null)
+    type SyncResult = Awaited<ReturnType<typeof cloudSync.synchronizeCloud>>
+    let finish!: (value: SyncResult) => void
+    const result = new Promise<SyncResult>((resolve) => { finish = resolve })
+    vi.spyOn(cloudSync, 'synchronizeCloud').mockImplementation((_merge, report) => {
+      report?.({ message: '正在拉取云端记录与索引', detail: '已同步 300 条记录与附件索引（核磁原图点开再缓存）' })
+      return result
+    })
+    render(<SettingsPage />)
+    fireEvent.click(screen.getByRole('button', { name: /云同步/ }))
+    const button = screen.getByRole('button', { name: '立即云同步' })
+    await waitFor(() => expect(button).toBeEnabled())
+
+    fireEvent.click(button)
+    const bar = screen.getByRole('progressbar', { name: '正在拉取云端记录与索引' })
+    expect(bar).toHaveClass('indeterminate')
+    expect(bar).not.toHaveAttribute('value')
+
+    await act(async () => finish({ sent: 0, received: 300, cursor: 300, skippedAssets: 0, dicom: { ready: 0, failed: 0 } }))
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
+  it('supports on-demand sync reporting and manual offline DICOM caching in settings', async () => {
+    cloudState.enabled = true
+    vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('android')
+    vi.spyOn(cloudCredentials, 'getSecureCloudCredentials').mockResolvedValue(null)
+    vi.spyOn(cloudSync, 'synchronizeCloud').mockResolvedValue({
+      sent: 2, received: 1, cursor: 10, skippedAssets: 2, dicom: { ready: 0, failed: 0 },
+    })
+    vi.spyOn(cloudSync, 'cacheAllReferencedDicom').mockResolvedValue({ ready: 5, failed: 0 })
+
+    render(<SettingsPage />)
+    fireEvent.click(screen.getByRole('button', { name: /云同步/ }))
+    const syncButton = screen.getByRole('button', { name: '立即云同步' })
+    await waitFor(() => expect(syncButton).toBeEnabled())
+
+    fireEvent.click(syncButton)
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('秒传跳过 2 个已有附件'))
+    expect(screen.getByRole('status')).toHaveTextContent('影像与报告按需从云端读取并自动缓存')
+
+    fireEvent.click(screen.getByRole('button', { name: '离线缓存影像' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('DICOM 离线可用 5 张'))
   })
 
   it('collapses the intelligent recognition card by default', () => {
@@ -194,6 +246,44 @@ describe('SettingsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /局域网同步/ }))
     expect(screen.getByRole('button', { name: /开启局域网同步/ })).toBeInTheDocument()
     expect(screen.queryByLabelText(/配对码/)).not.toBeInTheDocument()
+  })
+
+  it('hides LAN sync when cloud sync is enabled', () => {
+    cloudState.enabled = true
+    vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('android')
+    vi.spyOn(cloudCredentials, 'getSecureCloudCredentials').mockResolvedValue(null)
+    render(<SettingsPage />)
+
+    expect(screen.getByRole('button', { name: /云同步/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /局域网同步/ })).not.toBeInTheDocument()
+  })
+
+  it('hides cloud sync while LAN sync is active and restores it after stopping LAN sync', async () => {
+    window.CareJournalHarmony = {
+      lanStart: vi.fn(async (alias: string, publicKey: string) => JSON.stringify({
+        alias,
+        fingerprint: 'fp-1',
+        publicKey,
+        port: 12345,
+        transport: 'native',
+      })),
+      lanStop: vi.fn(async () => undefined),
+      lanRefresh: vi.fn(async () => undefined),
+      lanListPeers: vi.fn(async () => JSON.stringify({ peers: [] })),
+      lanSetTransferActive: vi.fn(async () => undefined),
+      cloudCredentialsGet: vi.fn(async () => ''),
+    } as unknown as NonNullable<Window['CareJournalHarmony']>
+
+    render(<SettingsPage />)
+    expect(screen.getByRole('button', { name: /^云同步/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /局域网同步/ }))
+    fireEvent.click(screen.getByRole('button', { name: '开启局域网同步' }))
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^云同步/ })).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: '关闭局域网同步' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭局域网同步' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^云同步/ })).toBeInTheDocument())
   })
 
   it('restores the unencrypted zip backup entry and allows export', async () => {

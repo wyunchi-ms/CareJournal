@@ -14,6 +14,10 @@
 azure-sync/node_modules/
 azure-sync/dist/
 azure-sync/local.settings.json
+docker-sync/node_modules/
+docker-sync/dist/
+docker-sync/data/
+docker-sync/.env
 /.idea/
 /android/app/build/
 /android/build/

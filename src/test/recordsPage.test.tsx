@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
@@ -6,7 +6,17 @@ import { RecordsPage } from '../pages/RecordsPage'
 import * as browserCloudProfile from '../services/browserCloudProfile'
 import type { ExamRecord } from '../types'
 
-const { deleteRecordMock, saveRecordMock } = vi.hoisted(() => ({ deleteRecordMock: vi.fn(async () => undefined), saveRecordMock: vi.fn(async (record: ExamRecord) => { void record }) }))
+const { deleteRecordMock, saveRecordMock, syncCloudNowMock, cloudMockState } = vi.hoisted(() => ({
+  deleteRecordMock: vi.fn(async () => undefined),
+  saveRecordMock: vi.fn(async (record: ExamRecord) => { void record }),
+  syncCloudNowMock: vi.fn(async () => null),
+  cloudMockState: {
+    available: false,
+    syncing: false,
+    progress: null as { message: string; detail?: string; count?: { done: number; total: number } } | null,
+    error: null as string | null,
+  },
+}))
 const rerecognizeRecordMock = vi.fn(async (id: string) => ({
   ...record(id, '实验室检验'),
   summary: '重新识别后的结论',
@@ -72,11 +82,30 @@ vi.mock('../store/AppContext', () => ({
     saveRecord: saveRecordMock,
     rerecognizeRecord: rerecognizeRecordMock,
     vocabulary: { hospitals: ['测试医院', '历史医院'], departments: ['肿瘤科'] },
+    cloudSyncAvailable: cloudMockState.available,
+    cloudSync: {
+      syncing: cloudMockState.syncing,
+      progress: cloudMockState.progress,
+      error: cloudMockState.error,
+      lastResult: null,
+    },
+    syncCloudNow: syncCloudNowMock,
+    clearCloudSyncError: vi.fn(),
   }),
 }))
 
 describe('record type filter', () => {
-  beforeEach(() => { records.splice(4); deleteRecordMock.mockClear(); saveRecordMock.mockClear(); rerecognizeRecordMock.mockClear() })
+  beforeEach(() => {
+    records.splice(4)
+    deleteRecordMock.mockClear()
+    saveRecordMock.mockClear()
+    rerecognizeRecordMock.mockClear()
+    syncCloudNowMock.mockClear()
+    cloudMockState.available = false
+    cloudMockState.syncing = false
+    cloudMockState.progress = null
+    cloudMockState.error = null
+  })
 
   it('places the organizer beside the record count instead of adding a toolbar row', () => {
     render(<MemoryRouter><RecordsPage /></MemoryRouter>)
@@ -357,6 +386,7 @@ describe('record type filter', () => {
     expect(cells[1]).toHaveTextContent(/^4.2偏低$/)
     expect(cells[1]).not.toHaveTextContent('↓')
     expect(cells[1]).not.toHaveTextContent('g/L')
+    expect(cells[1].querySelector('.indicator-direction.low')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /放大预览/ }))
     expect(screen.getByRole('dialog', { name: '图片预览' })).toBeInTheDocument()
@@ -585,6 +615,104 @@ describe('record type filter', () => {
       expect(screen.getByText('显示 4 条')).toBeInTheDocument()
     } finally {
       spy.mockRestore()
+    }
+  })
+
+  it('shows up/down direction arrows only for indicators outside the reference range', () => {
+    records.push({
+      ...record('arrows', '血常规'),
+      sampleDate: '2026-12-21',
+      indicators: [
+        { id: 'i-high', rawName: '平均红细胞体积', normalizedCode: 'MCV', normalizedName: '平均红细胞体积', value: 94.9, rawValue: '94.9', unit: 'fL', referenceLow: 76, referenceHigh: 88, referenceText: '76.0–88.0', abnormalFlag: 'high' },
+        { id: 'i-low', rawName: '淋巴细胞百分比', normalizedCode: 'LYM%', normalizedName: '淋巴细胞百分比', value: 9.3, rawValue: '9.3', unit: '%', referenceLow: 26, referenceHigh: 67, referenceText: '26.0–67.0', abnormalFlag: 'low' },
+        { id: 'i-ok', rawName: '白细胞计数', normalizedCode: 'WBC', normalizedName: '白细胞计数', value: 4.94, rawValue: '4.94', unit: '10^9/L', referenceLow: 4.9, referenceHigh: 12.7, referenceText: '4.90–12.70', abnormalFlag: 'normal' },
+      ],
+    })
+    render(<MemoryRouter><RecordsPage /></MemoryRouter>)
+    fireEvent.click(document.querySelector('.record-row')!)
+
+    expect(screen.getByRole('row', { name: /平均红细胞体积，偏高/ }).querySelector('.indicator-direction.high')).toBeInTheDocument()
+    expect(screen.getByRole('row', { name: /淋巴细胞百分比，偏低/ }).querySelector('.indicator-direction.low')).toBeInTheDocument()
+    expect(screen.getByRole('row', { name: /白细胞计数，正常/ }).querySelector('.indicator-direction')).not.toBeInTheDocument()
+  })
+
+  it('triggers cloud sync on pull-to-refresh and shows a progress bar while syncing', () => {
+    cloudMockState.available = true
+    const { rerender } = render(<MemoryRouter><RecordsPage /></MemoryRouter>)
+    const shell = document.querySelector('.records-page-shell')!
+    expect(screen.queryByRole('button', { name: '从云端刷新检查记录' })).not.toBeInTheDocument()
+
+    // Short pull does not trigger sync
+    fireEvent.touchStart(shell, { touches: [{ clientX: 120, clientY: 10 }] })
+    fireEvent.touchMove(shell, { touches: [{ clientX: 120, clientY: 60 }] })
+    fireEvent.touchEnd(shell)
+    expect(syncCloudNowMock).not.toHaveBeenCalled()
+
+    // Horizontal swipe does not trigger pull-to-refresh
+    fireEvent.touchStart(shell, { touches: [{ clientX: 200, clientY: 20 }] })
+    fireEvent.touchMove(shell, { touches: [{ clientX: 40, clientY: 40 }] })
+    fireEvent.touchEnd(shell)
+    expect(syncCloudNowMock).not.toHaveBeenCalled()
+
+    // Pull past threshold triggers cloud refresh
+    fireEvent.touchStart(shell, { touches: [{ clientX: 120, clientY: 10 }] })
+    fireEvent.touchMove(shell, { touches: [{ clientX: 120, clientY: 160 }] })
+    expect(screen.getByText('松开立即同步最新记录')).toBeInTheDocument()
+    fireEvent.touchEnd(shell)
+    expect(syncCloudNowMock).toHaveBeenCalledWith({ silent: false })
+
+    // Live progress bar renders while syncing
+    cloudMockState.syncing = true
+    cloudMockState.progress = { message: '正在合并到本机', detail: '累计 300 条记录与附件索引', count: { done: 300, total: 810 } }
+    rerender(<MemoryRouter><RecordsPage /></MemoryRouter>)
+    expect(screen.getByRole('progressbar', { name: '正在合并到本机' })).toHaveAttribute('value', '300')
+    expect(screen.getByRole('status')).toHaveTextContent('37%')
+  })
+
+  it('merges MRI and advanced filter shortcuts into the toolbar and animates the desktop detail drawer open and closed', () => {
+    vi.useFakeTimers()
+    records.push({ ...record('mri-inline', '核磁共振检查'), sampleDate: '2026-12-22', reportType: '核磁共振检查' })
+    const profileSpy = vi.spyOn(browserCloudProfile, 'getBrowserCloudProfile').mockReturnValue({
+      endpoint: 'https://sync.example.test',
+      username: 'demo',
+    })
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(min-width: 1280px)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+    try {
+      render(<MemoryRouter><RecordsPage /></MemoryRouter>)
+      const toolbar = document.querySelector('.records-toolbar')!
+      expect(toolbar).toContainElement(screen.getByRole('button', { name: /核磁影像/ }))
+      expect(toolbar).toContainElement(screen.getByRole('button', { name: /更多筛选/ }))
+
+      const split = document.querySelector('.browser-records-split')!
+      expect(split).not.toHaveClass('detail-open')
+      fireEvent.click(document.querySelector('.record-row')!)
+
+      expect(split).toHaveClass('detail-open')
+      const detail = document.querySelector('.browser-records-detail')!
+      expect(detail).toHaveClass('open')
+      expect(detail.querySelector('.detail-pane-actions')).toContainElement(screen.getByRole('button', { name: '编辑报告' }))
+      expect(detail.querySelector('.detail-pane-actions')).toContainElement(screen.getByRole('button', { name: '关闭详情' }))
+
+      fireEvent.click(screen.getByRole('button', { name: '关闭详情' }))
+      expect(split).not.toHaveClass('detail-open')
+      expect(document.querySelector('.browser-records-detail')).toHaveClass('closing')
+
+      act(() => { vi.advanceTimersByTime(260) })
+      expect(document.querySelector('.browser-records-detail')).not.toBeInTheDocument()
+    } finally {
+      window.matchMedia = originalMatchMedia
+      profileSpy.mockRestore()
+      vi.useRealTimers()
     }
   })
 })

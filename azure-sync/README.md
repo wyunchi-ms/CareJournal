@@ -41,7 +41,7 @@ The Azure Functions host storage is distinct from the sync data storage so the r
 
 ## Client behavior and current limits
 
-The Android Settings page accepts the HTTPS Function App base URL, username, and password. Saving tests login and stores the credentials locally; **立即云同步** uploads queued changes and pulls journal pages. LAN sync remains independent. New devices pull existing records incrementally from cursor zero. Opening a cloud-backed report or supported DICOM file downloads it and stores a local cached copy.
+The Android and HarmonyOS Settings pages accept the HTTPS Function App base URL, username, and password. Saving tests login and stores the credentials locally; **立即云同步** uploads queued changes (deduplicating already-uploaded media via `POST /blobs/upload-batch`) and pulls structured records only. New devices bootstrap from `GET /sync/snapshot` (falling back to `GET /sync` on older servers) and incremental pulls use `includePayload=true&compact=true&excludeDeviceId=...` to avoid per-entity round trips and skip redundant self-pulls when `POST /sync` reports `hasRemoteChanges: false`. LAN sync remains independent. Opening a cloud-backed report or DICOM study fetches media on demand (batch-signing SAS URLs via `POST /blobs/download-urls`) and stores a local cached copy; Settings also offers an explicit **离线缓存影像** action when full offline DICOM pre-caching is desired.
 
 ### Full browser workspace
 

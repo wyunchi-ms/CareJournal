@@ -10,6 +10,7 @@ const { download } = vi.hoisted(() => ({
 vi.mock('../services/cloudSync', () => ({
   DICOM_READ_CONCURRENCY: 4,
   createCloudAssetSession: () => undefined,
+  prefetchCloudAssetUrls: async () => undefined,
   readDicomBytes: (image: StoredImage) => image.dataUrl ? new Blob(['DICM']) : download(image),
 }))
 

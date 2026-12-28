@@ -75,7 +75,7 @@ function OhifStudy({ images, examId, catalog, onSelectExam, modalId, onClose }: 
     let awaitingParse = 0
     let loaded = 0
     let failed = 0
-    const readDicom = createDicomReader()
+    const readDicom = createDicomReader(images)
     const update = () => setProgress({ loaded, loading, failed, queued: images.length - index })
     const timeout = window.setTimeout(() => {
       active = false

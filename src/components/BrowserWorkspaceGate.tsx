@@ -45,7 +45,7 @@ export function BrowserWorkspaceGate({ children }: { children: ReactNode }) {
         rememberBrowserProfile(normalized)
       }
       await openBrowserProfile(normalized, session, !offline && remember)
-      if (!window.location.hash && !offline) window.history.replaceState(null, '', '#/settings')
+      if (!window.location.hash && !offline) window.history.replaceState(null, '', '#/records')
       setPassword('')
       setOpened(true)
     } catch (reason) {
@@ -73,7 +73,7 @@ export function BrowserWorkspaceGate({ children }: { children: ReactNode }) {
     <section className="card browser-entry-card" aria-labelledby="browser-connect-title">
       <div className="section-heading"><h2 id="browser-connect-title"><Cloud aria-hidden="true" />连接个人服务器</h2></div>
       <form className="settings-form-grid browser-connect-form" onSubmit={submit}>
-        <label>服务器 HTTPS 地址<input type="url" required autoCapitalize="none" autoCorrect="off" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} disabled={busy} /></label>
+        <label>服务器地址<input type="url" required autoCapitalize="none" autoCorrect="off" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} disabled={busy} /></label>
         <label>用户名<input required autoCapitalize="none" autoCorrect="off" autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} disabled={busy} /></label>
         <label>密码<input type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} disabled={busy} /></label>
         <label className="browser-remember-login"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} disabled={busy} />在此浏览器记住登录</label>

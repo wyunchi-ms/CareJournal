@@ -5,7 +5,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { chartMetricPoints, formatChartMetricValue, getBodyChartMetric, type ChartMetricPoint } from '../services/chartMetrics'
 import { buildTrendOption, trendRangeOptions, type TrendRange } from '../services/chartTrend'
-import { flagLabel, indicatorRangeFlag, resultText } from '../services/recordDisplay'
+import { flagLabel, indicatorDirection, indicatorRangeFlag, resultText } from '../services/recordDisplay'
 import { useApp } from '../store/AppContext'
 import type { ExamRecord, LabIndicator } from '../types'
 import { Modal } from './Modal'
@@ -57,9 +57,7 @@ export function ChartSourceList({ sources, code, onOpen, onOpenRecord, origin = 
       {sources.map((source) => {
         const isExam = source.source === 'exam'
         const flag = isExam ? indicatorRangeFlag(source.indicator) : 'unknown'
-        const direction = isExam && flag === 'critical'
-          ? indicatorRangeFlag({ ...source.indicator, abnormalFlag: 'unknown' })
-          : flag
+        const direction = isExam ? indicatorDirection(source.indicator) : null
         const DirectionIcon = direction === 'high' ? ArrowUp : direction === 'low' ? ArrowDown : null
         const value = isExam ? resultText(source.indicator) : formatChartMetricValue(code, source.value)
         const sourceId = isExam ? `exam-${source.record.id}-${source.indicator.id}` : `body-${source.event.id}`

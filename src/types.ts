@@ -290,6 +290,165 @@ export interface ExamRecord {
   updatedAt: string
 }
 
+export type Mri3dScope = 'combined' | 'head' | 'spine' | 'other'
+export type Mri3dAssetRole = 'scene' | 'slices' | 'glb' | 'extra'
+
+export interface Mri3dAssetRef {
+  assetId: string
+  sha256: string
+  name: string
+  mimeType: string
+  size?: number
+  role: Mri3dAssetRole
+  seriesIds?: string[]
+  encoding?: 'identity' | 'gzip'
+}
+
+export interface Mri3dRegionSummary {
+  id: string
+  code?: string
+  label: string
+  category: 'highlight' | 'anatomy' | 'sample'
+  anatomyRegion?: 'head' | 'spine' | 'combined'
+  color: string
+  opacity?: number
+  defaultSeriesId?: string
+  defaultSliceIndex?: number
+  note?: string
+}
+
+export interface Mri3dModel {
+  id: string
+  schemaVersion: 1
+  title: string
+  subtitle?: string
+  studyDate?: string
+  roundKey?: string
+  scope: Mri3dScope
+  linkedRecordIds: string[]
+  summary?: string
+  disclaimer?: string
+  regions: Mri3dRegionSummary[]
+  assets: {
+    scene?: Mri3dAssetRef
+    slicePacks?: Mri3dAssetRef[]
+    glb?: Mri3dAssetRef
+  }
+  stats?: {
+    meshCount?: number
+    seriesCount?: number
+    sliceCount?: number
+    totalBytes?: number
+  }
+  version?: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface Mri3dCameraPreset {
+  target: [number, number, number]
+  distance: number
+  yaw: number
+  pitch: number
+}
+
+export interface Mri3dMeshData {
+  id: string
+  label: string
+  layer: 0 | 1
+  color: string
+  opacity: number
+  translucent?: boolean
+  defaultVisible?: boolean
+  regionId?: string
+  posB64: string
+  idxB64: string
+  aoB64?: string
+}
+
+export interface Mri3dTraceData {
+  id: string
+  label?: string
+  regionId?: string
+  layer?: 0 | 1
+  color: string
+  dashed?: boolean
+  points: [number, number, number][]
+}
+
+export interface Mri3dMarkerData {
+  id: string
+  regionId: string
+  code?: string
+  label: string
+  point: [number, number, number]
+  color: string
+}
+
+export interface Mri3dSeriesSummary {
+  id: string
+  name: string
+  region: 'head' | 'spine' | 'combined'
+  plane?: 'axial' | 'sagittal' | 'coronal' | 'paired'
+  count: number
+  paired?: boolean
+  defaultIndex?: number
+}
+
+export interface Mri3dSliceProjection {
+  regionId: string
+  code?: string
+  label?: string
+  color?: string
+  x: number
+  y: number
+  sliceIndex: number
+  contour?: [number, number][]
+}
+
+export interface Mri3dSliceSeriesData {
+  id: string
+  name: string
+  region: 'head' | 'spine' | 'combined'
+  plane?: 'axial' | 'sagittal' | 'coronal' | 'paired'
+  width: number
+  height: number
+  spacing: [number, number]
+  origin: [number, number, number]
+  u: [number, number, number]
+  v: [number, number, number]
+  dz: [number, number, number]
+  frames: string[]
+  pairedHeadFrames?: string[]
+  pairedSpineFrames?: string[]
+  pairedLines?: Array<{ x1: number; y1: number; x2: number; y2: number; label?: string; color?: string }>
+  projections?: Mri3dSliceProjection[]
+}
+
+export interface Mri3dSceneBundle {
+  format: 'carejournal-mri3d-scene-v1'
+  schemaVersion: 1
+  coordinateSpace: 'unified-mm'
+  bounds?: { min: [number, number, number]; max: [number, number, number] }
+  defaultViews?: {
+    overview?: Mri3dCameraPreset
+    detail?: Mri3dCameraPreset
+    byRegion?: Record<string, Mri3dCameraPreset>
+  }
+  meshes: Mri3dMeshData[]
+  traces?: Mri3dTraceData[]
+  markers?: Mri3dMarkerData[]
+  series: Mri3dSeriesSummary[]
+  inlineSlices?: Record<string, Mri3dSliceSeriesData>
+}
+
+export interface Mri3dSlicePack {
+  format: 'carejournal-mri3d-slices-v1'
+  schemaVersion: 1
+  coordinateSpace: 'unified-mm'
+  series: Record<string, Mri3dSliceSeriesData>
+}
+
 export interface ChartPin {
   id: string
   sortOrder?: number
@@ -377,7 +536,7 @@ export interface AppPreferences {
   cloudSyncEnabled?: boolean
 }
 
-export type LanSyncEntityKind = 'event' | 'chemotherapyTemplate' | 'record' | 'pin' | 'reimbursementPlan' | 'asset'
+export type LanSyncEntityKind = 'event' | 'chemotherapyTemplate' | 'record' | 'pin' | 'reimbursementPlan' | 'asset' | 'mriModel'
 
 export interface SyncTombstone {
   id: string
@@ -397,6 +556,7 @@ export interface LanSyncSnapshot {
   pins: ChartPin[]
   reimbursementPlans: ReimbursementPlan[]
   assets: MediaAsset[]
+  mriModels?: Mri3dModel[]
   tombstones: SyncTombstone[]
     /**
      * Version 3 transport metadata. Older peers omit this field and continue to
@@ -441,6 +601,7 @@ export interface LanSyncPreview {
   pins: LanSyncPreviewCount
   reimbursementPlans: LanSyncPreviewCount
   assets: LanSyncPreviewCount
+  mriModels?: LanSyncPreviewCount
 }
 
 export interface LanSyncMergeSummary {
@@ -461,6 +622,7 @@ export interface BackupPayload {
   version: 1 | 2
   exportedAt: string
   assets?: MediaAsset[]
+  mriModels?: Mri3dModel[]
   events: TreatmentEvent[]
   chemotherapyTemplates?: ChemotherapyTemplate[]
   records: ExamRecord[]
