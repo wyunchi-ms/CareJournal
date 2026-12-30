@@ -116,7 +116,7 @@ export function RecordEditForm({ record, onCancel, onSaved }: { record: ExamReco
 }
 
 export function RecordDetail({ record, mriExams, onClose, onRecognized, onOpenRecord }: { record: ExamRecord; mriExams: OhifExam[]; onClose: () => void; onRecognized: (record: ExamRecord) => void; onOpenRecord: (record: ExamRecord) => void }) {
-  const { deleteRecord, rerecognizeRecord } = useApp()
+  const { deleteRecord, rerecognizeRecord, readOnlyShare } = useApp()
   const [deleteConfirming, setDeleteConfirming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
@@ -207,12 +207,12 @@ export function RecordDetail({ record, mriExams, onClose, onRecognized, onOpenRe
       {record.summary && <section className="report-conclusion"><h3>报告结论</h3><p className="summary-text">{record.summary}</p></section>}
     </>}
     {recognizeError && <p className="form-error record-detail-action-error" role="alert">{recognizeError}</p>}
-    <div className="record-detail-actions">
+    {!readOnlyShare && <div className="record-detail-actions">
       <button className="button danger ghost" aria-label="删除记录" title="删除记录" onClick={() => setDeleteConfirming(true)}><Trash2 aria-hidden="true" />删除</button>
       <button type="button" className="button secondary" aria-label={recognizing ? '重新识别中…' : '重新识别'} aria-busy={recognizing} disabled={recognizing || record.images.length === 0} onClick={() => void recognizeAgain()} title={record.images.length === 0 ? '这份记录没有原始文件' : '用原始文件重新识别并更新当前记录'}>
         {recognizing ? <span className="spinner" /> : <RefreshCw aria-hidden="true" />}{recognizing ? '识别中…' : '重新识别'}
       </button>
-    </div>
+    </div>}
     {deleteConfirming && <ConfirmSheet
       title="删除检查记录"
       message="确定删除这份记录吗？"
@@ -236,15 +236,17 @@ export function RecordDetailModal({ record, editing, mriExams, onClose, onEdit, 
   onRecognized: (record: ExamRecord) => void
   onOpenRecord: (record: ExamRecord) => void
 }) {
+  const { readOnlyShare } = useApp()
+  const effectiveEditing = editing && !readOnlyShare
   return <Modal
-    title={editing ? '编辑检查报告' : recordDisplayTitle(record)}
+    title={effectiveEditing ? '编辑检查报告' : recordDisplayTitle(record)}
     onClose={onClose}
     wide
-    swipeToClose={!editing}
-    hideClose={!editing}
-    headerAction={!editing ? <DetailEditButton label="编辑报告" onClick={onEdit} /> : undefined}
+    swipeToClose={!effectiveEditing}
+    hideClose={!effectiveEditing}
+    headerAction={!effectiveEditing && !readOnlyShare ? <DetailEditButton label="编辑报告" onClick={onEdit} /> : undefined}
   >
-    {editing
+    {effectiveEditing
       ? <RecordEditForm record={record} onCancel={onCancelEdit} onSaved={onSaved} />
       : <RecordDetail record={record} mriExams={mriExams} onClose={onClose} onRecognized={onRecognized} onOpenRecord={onOpenRecord} />}
   </Modal>

@@ -7,26 +7,35 @@ import { BlobServiceClient, BlobSASPermissions, generateBlobSASQueryParameters, 
 import { parseRecordQuery, RecordIndex } from '../recordIndex.js'
 import {
   ASSET_ID_PATTERN,
+  createShareLink,
   entityBlobName,
   getSyncStatus,
+  isShareActive,
   isStatus,
   isValidChange,
   KEY_PATTERN,
+  listShareLinks,
   MAX_BATCH_DOWNLOAD_ASSETS,
   MAX_BATCH_UPLOAD_ASSETS,
   MAX_JSON_BYTES,
   MAX_PUSH_BATCH,
+  MAX_SHARE_DAYS,
+  MAX_SHARE_LABEL_LENGTH,
   MIME_TYPE_PATTERN,
+  MIN_SHARE_DAYS,
   prepareBatchDownloadUrls,
   prepareBatchUploadUrls,
   pullJournalChanges,
   pullSnapshotPage,
   pushChangeBatch,
   READ_SAS_LIFETIME_MINUTES,
+  revokeShareLink,
   SERVER_CAPABILITIES,
   sha256Hex,
+  SHARE_ID_PATTERN,
   SNAPSHOT_CURSOR_PATTERN,
   SYNC_KINDS,
+  verifyShareCode,
   WRITE_SAS_LIFETIME_MINUTES,
   type SyncStorageAdapter,
 } from '../syncCore.js'
@@ -135,30 +144,43 @@ function configuredPasswordMatches(password: string) {
   return timingSafeEqual(actualHash, expectedHash)
 }
 
-function signToken(payload: { sub: string; exp: number }) {
+function signToken(payload: { sub: string; exp: number; role?: 'owner' | 'share'; sid?: string }) {
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url')
   const signature = createHmac('sha256', configuration('SYNC_JWT_SECRET')).update(encoded).digest('base64url')
   return `${encoded}.${signature}`
 }
 
-function verifyToken(request: HttpRequest) {
+async function authenticateRequest(request: HttpRequest): Promise<{ role: 'owner' } | { role: 'share'; shareId: string } | null> {
   const authorization = request.headers.get('authorization') ?? ''
-  if (!authorization.startsWith('Bearer ')) return false
+  if (!authorization.startsWith('Bearer ')) return null
   const [encoded, suppliedSignature] = authorization.slice(7).split('.')
-  if (!encoded || !suppliedSignature) return false
+  if (!encoded || !suppliedSignature) return null
   const expected = createHmac('sha256', configuration('SYNC_JWT_SECRET')).update(encoded).digest()
   let actual: Buffer
   try {
     actual = Buffer.from(suppliedSignature, 'base64url')
   } catch {
-    return false
+    return null
   }
-  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return false
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null
   try {
-    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as { sub?: string; exp?: number }
-    return payload.sub === configuration('SYNC_USERNAME') && Number(payload.exp) > Date.now() / 1000
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+      sub?: string
+      exp?: number
+      role?: string
+      sid?: string
+    }
+    if (payload.sub !== configuration('SYNC_USERNAME') || Number(payload.exp) <= Date.now() / 1000) return null
+    if (payload.role === 'share') {
+      if (typeof payload.sid !== 'string' || !SHARE_ID_PATTERN.test(payload.sid)) return null
+      await ensureInitialized()
+      if (!(await isShareActive(createStorageAdapter(), payload.sid))) return null
+      return { role: 'share', shareId: payload.sid }
+    }
+    if (payload.role === undefined || payload.role === 'owner') return { role: 'owner' }
+    return null
   } catch {
-    return false
+    return null
   }
 }
 
@@ -293,6 +315,82 @@ async function login(request: HttpRequest) {
     expiresAt: new Date(exp * 1000).toISOString(),
     capabilities: SERVER_CAPABILITIES,
   })
+}
+
+async function redeemShare(request: HttpRequest) {
+  const remote = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
+  const now = Date.now()
+  const state = failedLogins.get(remote)
+  if (state && state.blockedUntil > now) return respond(request, 429, { error: '访问尝试过多，请稍后再试' })
+  const body = await jsonBody<{ shareCode?: unknown; code?: unknown }>(request)
+  const rawCode = typeof body.shareCode === 'string'
+    ? body.shareCode
+    : typeof body.code === 'string'
+      ? body.code
+      : ''
+  await ensureInitialized()
+  const verified = await verifyShareCode(createStorageAdapter(), rawCode)
+  if (verified.status === 'invalid') {
+    const next = { count: (state?.count ?? 0) + 1, blockedUntil: state?.blockedUntil ?? 0 }
+    if (next.count >= 8) {
+      next.count = 0
+      next.blockedUntil = now + 5 * 60 * 1000
+    }
+    failedLogins.set(remote, next)
+    return respond(request, 401, { error: '分享链接无效' })
+  }
+  if (verified.status === 'revoked') return respond(request, 410, { error: '此分享链接已被分享者撤销' })
+  if (verified.status === 'expired') return respond(request, 410, { error: '此分享链接已过期' })
+  failedLogins.delete(remote)
+  const nowSec = Math.floor(now / 1000)
+  const shareExpSec = Math.floor(Date.parse(verified.share.expiresAt) / 1000)
+  const exp = Math.min(shareExpSec, nowSec + tokenHours * 3600)
+  const expiresIn = Math.max(1, exp - nowSec)
+  const username = configuration('SYNC_USERNAME')
+  return respond(request, 200, {
+    token: signToken({ sub: username, role: 'share', sid: verified.share.id, exp }),
+    expiresIn,
+    expiresAt: new Date(exp * 1000).toISOString(),
+    shareId: verified.share.id,
+    shareExpiresAt: verified.share.expiresAt,
+    label: verified.share.label,
+    readonly: true,
+    username,
+    capabilities: SERVER_CAPABILITIES,
+  })
+}
+
+async function createShare(request: HttpRequest) {
+  const body = await jsonBody<{ days?: unknown; label?: unknown }>(request)
+  const days = typeof body.days === 'number' ? body.days : Number(body.days)
+  if (!Number.isInteger(days) || days < MIN_SHARE_DAYS || days > MAX_SHARE_DAYS) {
+    return respond(request, 400, { error: `有效天数需为 ${MIN_SHARE_DAYS}~${MAX_SHARE_DAYS} 之间的整数` })
+  }
+  if (body.label !== undefined && typeof body.label !== 'string') {
+    return respond(request, 400, { error: '分享备注必须为文本' })
+  }
+  const label = typeof body.label === 'string' ? body.label.trim() : ''
+  if (label.length > MAX_SHARE_LABEL_LENGTH) {
+    return respond(request, 400, { error: `分享备注最多 ${MAX_SHARE_LABEL_LENGTH} 个字符` })
+  }
+  await ensureInitialized()
+  const created = await createShareLink(createStorageAdapter(), days, label)
+  return respond(request, 201, {
+    ...created,
+    sharePath: `/api/v1/app/#share=${encodeURIComponent(created.shareCode)}`,
+  })
+}
+
+async function listShares(request: HttpRequest) {
+  await ensureInitialized()
+  return respond(request, 200, { shares: await listShareLinks(createStorageAdapter()) })
+}
+
+async function revokeShare(request: HttpRequest, id: string) {
+  await ensureInitialized()
+  const revoked = await revokeShareLink(createStorageAdapter(), id)
+  if (!revoked) return respond(request, 404, { error: '未找到该分享链接' })
+  return respond(request, 200, revoked)
 }
 
 async function syncStatus(request: HttpRequest) {
@@ -560,7 +658,22 @@ async function handler(request: HttpRequest, context: InvocationContext): Promis
       })
     }
     if (route.endsWith('/login') && request.method === 'POST') return await login(request)
-    if (!verifyToken(request)) return respond(request, 401, { error: '请先登录云同步服务器' })
+    if (route.endsWith('/shares/redeem') && request.method === 'POST') return await redeemShare(request)
+    const auth = await authenticateRequest(request)
+    if (!auth) return respond(request, 401, { error: '请先登录云同步服务器' })
+    if (route.endsWith('/shares') && request.method === 'GET') {
+      if (auth.role !== 'owner') return respond(request, 403, { error: '只读分享链接无权管理分享设置' })
+      return await listShares(request)
+    }
+    if (route.endsWith('/shares') && request.method === 'POST') {
+      if (auth.role !== 'owner') return respond(request, 403, { error: '只读分享链接无权创建新的分享链接' })
+      return await createShare(request)
+    }
+    const revokeShareMatch = /\/shares\/([a-f0-9]{16})\/revoke$/.exec(route)
+    if (revokeShareMatch && request.method === 'POST') {
+      if (auth.role !== 'owner') return respond(request, 403, { error: '只读分享链接无权撤销分享' })
+      return await revokeShare(request, revokeShareMatch[1])
+    }
     if (route.endsWith('/sync/status') && request.method === 'GET') {
       await ensureInitialized()
       return await syncStatus(request)
@@ -573,17 +686,22 @@ async function handler(request: HttpRequest, context: InvocationContext): Promis
       await ensureInitialized()
       return await pull(request)
     }
-    if (route.endsWith('/sync') && request.method === 'POST') return await push(request, context)
+    if (route.endsWith('/sync') && request.method === 'POST') {
+      if (auth.role !== 'owner') return respond(request, 403, { error: '只读分享链接无权修改云端数据' })
+      return await push(request, context)
+    }
     if (recordQuery) return await queryRecords(request)
     if (route.endsWith('/blobs/download-urls') && request.method === 'POST') {
       await ensureInitialized()
       return await downloadBatchSas(request)
     }
     if (route.endsWith('/blobs/upload-batch') && request.method === 'POST') {
+      if (auth.role !== 'owner') return respond(request, 403, { error: '只读分享链接无权上传云端附件' })
       await ensureInitialized()
       return await uploadBatchSas(request)
     }
     if (route.endsWith('/blobs/upload') && request.method === 'POST') {
+      if (auth.role !== 'owner') return respond(request, 403, { error: '只读分享链接无权上传云端附件' })
       await ensureInitialized()
       return await uploadSas(request)
     }

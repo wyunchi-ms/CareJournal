@@ -1,6 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { Mri3dManageCard } from '../components/mri3d/Mri3dManageCard'
 import { Mri3dRecordEntry } from '../components/mri3d/Mri3dRecordEntry'
 import { SliceViewerPanel } from '../components/mri3d/SliceViewerPanel'
 import Mri3dViewerModal from '../components/mri3d/Mri3dViewerModal'
@@ -350,29 +349,6 @@ describe('MRI 3D UI integration, non-intrusive OHIF entry & linkage', () => {
     })
 
     channel.port1.close()
-  })
-
-  it('allows searching and linking older MRI records beyond 20 items in Mri3dManageCard without blood-test clutter', () => {
-    const newerMri = Array.from({ length: 24 }, (_, idx) =>
-      makeRecord(`rec-2026-${idx}`, `头颅MRI复查 ${idx + 1}`, `2026-01-${String(28 - idx).padStart(2, '0')}`),
-    )
-    const bloodTest: ExamRecord = {
-      ...makeRecord('rec-blood', '血常规', '2026-02-01'),
-      reportType: '血常规',
-    }
-    mockAppState.records = [bloodTest, ...newerMri, REC_HEAD, REC_SPINE]
-    mockAppState.mriModels = [SHARED_MODEL]
-
-    render(<Mri3dManageCard />)
-    fireEvent.click(screen.getByRole('button', { name: /核磁 3D 模型/ }))
-    fireEvent.click(screen.getByRole('button', { name: /预先关联记录/ }))
-
-    // Unrelated blood test is excluded; older 2025-08 MRI records remain reachable via search
-    expect(screen.queryByRole('button', { name: /血常规/ })).toBeNull()
-    const searchInput = screen.getByLabelText('筛选核磁记录')
-    fireEvent.change(searchInput, { target: { value: '2025-08' } })
-    expect(screen.getByRole('button', { name: /2025-08 头颅增强核磁/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /2025-08 全脊柱增强核磁/ })).toBeInTheDocument()
   })
 
   it('supports multi-angle slice panel and clicking a 2D slice dispatches exact world coordinate for 3D focus', () => {

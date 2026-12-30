@@ -51,6 +51,7 @@ export function ReimbursementPage() {
     reimbursementPlans = [],
     saveReimbursementPlan,
     deleteReimbursementPlan,
+    readOnlyShare,
   } = useApp()
   const eligibleEvents = useMemo(() => reimbursableEvents(events), [events])
   const [creating, setCreating] = useState(false)
@@ -207,13 +208,13 @@ export function ReimbursementPage() {
         onChange={(value) => setSelectedCoverages(value as ReimbursementCoverage[])}
         emptyText="暂无报销类型"
       />
-      <button
+      {!readOnlyShare && <button
         type="button"
         className="icon-button reimbursement-add-button"
         aria-label="新建报销计划"
         title="新建报销计划"
         onClick={() => { setSelectedEventId(eligibleEvents[0]?.id ?? ''); setCreating(true) }}
-      ><Plus /></button>
+      ><Plus /></button>}
     </div>}
     {selectedCoverages.length > 0 && <div className="active-filter-row reimbursement-active-filters" aria-label="已选报销类型">
       {selectedCoverages.map((coverage) => <button
@@ -253,7 +254,7 @@ export function ReimbursementPage() {
           revealed={revealedPlanId === plan.id}
           onRevealedChange={(revealed) => setRevealedPlanId(revealed ? plan.id : null)}
           onLongPress={() => enterSelectionMode(plan.id)}
-          actions={[
+          actions={readOnlyShare ? [] : [
             {
               id: 'reimbursement-status',
               label: reimbursementStatus === 'pending' ? '已报销' : '待报销',
@@ -310,9 +311,9 @@ export function ReimbursementPage() {
         <h3>没有符合条件的报销计划</h3>
         <p>换个关键词或筛选条件试试。</p>
       </div>}
-      {sortedPlans.length === 0 && <div className="empty-state card"><FolderArchive /><h2>还没有报销计划</h2><p>关联病程事件后，自动整理所需材料并匹配已有报告。</p>{eligibleEvents.length > 0
+      {sortedPlans.length === 0 && <div className="empty-state card"><FolderArchive /><h2>还没有报销计划</h2><p>{readOnlyShare ? '当前分享档案暂无报销计划。' : '关联病程事件后，自动整理所需材料并匹配已有报告。'}</p>{!readOnlyShare && (eligibleEvents.length > 0
         ? <button type="button" className="button primary" onClick={() => { setSelectedEventId(eligibleEvents[0]?.id ?? ''); setCreating(true) }}><Plus />创建第一个计划</button>
-        : <a className="button primary" href="#/calendar"><Plus />添加病程事件</a>}</div>}
+        : <a className="button primary" href="#/calendar"><Plus />添加病程事件</a>)}</div>}
     </section>
 
     {creating && <Modal title="创建报销计划" onClose={() => setCreating(false)}>
@@ -332,17 +333,17 @@ export function ReimbursementPage() {
     {selectedPlan && <Modal title={selectedPlan.eventTitle} onClose={() => { setSelectedPlanId(null); setCustomMaterial('') }} wide hideClose>
       <div className="reimbursement-detail">
         <div className="reimbursement-detail-meta"><strong>{selectedPlan.eventDate}</strong><span>{selectedPlan.hospital || '医院未记录'}</span></div>
-        <ChoicePicker label="报销类型" options={reimbursementCoverageOptions} value={selectedPlan.coverage} onChange={(value) => void updateCoverage(value as ReimbursementCoverage)} />
+        {!readOnlyShare && <ChoicePicker label="报销类型" options={reimbursementCoverageOptions} value={selectedPlan.coverage} onChange={(value) => void updateCoverage(value as ReimbursementCoverage)} />}
         {!REIMBURSEMENT_COVERAGES[selectedPlan.coverage].claimable && <div className="callout warning">仅归档材料，不作为可报销项目。</div>}
         <div className="reimbursement-materials-heading">
           <h3>材料清单</h3>
-          <button type="button" className="text-button reimbursement-rematch" onClick={() => void refreshExistingMaterials()}><RefreshCw />重新匹配检查素材</button>
+          {!readOnlyShare && <button type="button" className="text-button reimbursement-rematch" onClick={() => void refreshExistingMaterials()}><RefreshCw />重新匹配检查素材</button>}
         </div>
 
         <div className="reimbursement-materials">
           {selectedPlan.materials.map((item) => <section className={`reimbursement-material${item.completed ? ' completed' : ''}`} key={item.id}>
             <label className="material-check">
-              <input type="checkbox" checked={item.completed} onChange={(event) => void updatePlan({ ...selectedPlan, materials: selectedPlan.materials.map((candidate) => candidate.id === item.id ? { ...candidate, completed: event.target.checked } : candidate) })} />
+              <input type="checkbox" checked={item.completed} disabled={Boolean(readOnlyShare)} onChange={(event) => { if (!readOnlyShare) void updatePlan({ ...selectedPlan, materials: selectedPlan.materials.map((candidate) => candidate.id === item.id ? { ...candidate, completed: event.target.checked } : candidate) }) }} />
               <span className="material-check-mark"><Check /></span>
               <span><strong>{item.label}</strong><small>{item.required ? '必需材料' : '按需提供'} · {item.attachments.length} 个文件</small></span>
             </label>
@@ -355,7 +356,7 @@ export function ReimbursementPage() {
                 label={attachment.name}
                 className="material-attachment-row"
                 surfaceClassName="material-attachment"
-                actions={[{
+                actions={readOnlyShare ? [] : [{
                   id: 'remove',
                   label: '移除',
                   accessibilityLabel: `移除附件：${attachment.name}`,
@@ -380,14 +381,14 @@ export function ReimbursementPage() {
                 <span><strong title={attachment.name}>{attachment.name}</strong><small>{sourceLabel(attachment.source)}</small></span>
               </SwipeableListItem>
             })}</div>}
-            <div className="material-actions">
+            {!readOnlyShare && <div className="material-actions">
               <button type="button" className="icon-button tonal" aria-label="导入图片/PDF" title={`导入${item.label}的图片/PDF`} disabled={uploading} onClick={() => { setUploadMaterialId(item.id); fileInputRef.current?.click() }}><FileInput aria-hidden="true" /></button>
               <button type="button" className="icon-button" aria-label="拍照" title={`拍照添加${item.label}`} disabled={uploading} onClick={() => { setUploadMaterialId(item.id); cameraInputRef.current?.click() }}><Camera aria-hidden="true" /></button>
-            </div>
+            </div>}
           </section>)}
         </div>
 
-        <div className="custom-material-row">
+        {!readOnlyShare && <div className="custom-material-row">
           <label>其他材料<input value={customMaterial} onChange={(event) => setCustomMaterial(event.target.value)} placeholder="例如：保险公司补件通知" /></label>
           <button type="button" className="button secondary" disabled={!customMaterial.trim()} onClick={() => {
             const label = customMaterial.trim()
@@ -395,7 +396,7 @@ export function ReimbursementPage() {
             void updatePlan({ ...selectedPlan, materials: [...selectedPlan.materials, { id: newId(), kind: 'other', label, required: false, completed: false, attachments: [] }] })
             setCustomMaterial('')
           }}><Plus />添加</button>
-        </div>
+        </div>}
         <input ref={fileInputRef} className="sr-only" type="file" accept="image/*,application/pdf,.pdf" multiple onChange={(event) => { void addFiles(event.target.files, 'upload'); event.target.value = '' }} />
         <input ref={cameraInputRef} className="sr-only" type="file" accept="image/*" capture="environment" onChange={(event) => { void addFiles(event.target.files, 'camera'); event.target.value = '' }} />
       </div>

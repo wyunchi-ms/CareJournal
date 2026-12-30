@@ -10,6 +10,7 @@ import { getTreatmentPlanType } from './templateUtils'
 
 interface ChemotherapyTemplateListProps {
   templates: ChemotherapyTemplate[]
+  readOnly?: boolean
   onCreate: () => void
   onOpen: (template: ChemotherapyTemplate) => void
   onDuplicate: (template: ChemotherapyTemplate) => void
@@ -29,6 +30,7 @@ function moveTemplate(items: ChemotherapyTemplate[], sourceId: string, targetId:
 
 export function ChemotherapyTemplateList({
   templates,
+  readOnly = false,
   onCreate,
   onOpen,
   onDuplicate,
@@ -161,7 +163,7 @@ export function ChemotherapyTemplateList({
               onChange={(value) => setSelectedTypes(value as TreatmentPlanType[])}
               emptyText="暂无方案类型"
             />
-            <button type="button" className="icon-button template-add-button" aria-label="新建治疗方案" title="新建治疗方案" onClick={onCreate}><Plus /></button>
+            {!readOnly && <button type="button" className="icon-button template-add-button" aria-label="新建治疗方案" title="新建治疗方案" onClick={onCreate}><Plus /></button>}
           </>}
       </div>}
       {!reorderMode && selectedTypes.length > 0 && <div className="active-filter-row template-active-filters" aria-label="已选方案类型">
@@ -192,8 +194,8 @@ export function ChemotherapyTemplateList({
             className={`template-row${draggingId === template.id ? ' sortable-drag-placeholder' : ''}`}
             surfaceClassName="template-row-surface"
             editMode={reorderMode}
-            onLongPress={enterReorderMode}
-            actions={[
+            onLongPress={readOnly ? undefined : enterReorderMode}
+            actions={readOnly ? [] : [
               {
                 id: 'copy',
                 label: '复制',
@@ -246,8 +248,8 @@ export function ChemotherapyTemplateList({
         {templates.length === 0 && <div className="empty-state card collection-empty-state template-empty-state">
           <Pill />
           <h3>还没有治疗方案</h3>
-          <p>保存常用方案后，可在病程日历中一键排期。</p>
-          <button type="button" className="button primary" onClick={onCreate}><Plus />创建第一个治疗方案</button>
+          <p>{readOnly ? '当前分享档案暂无治疗方案记录。' : '保存常用方案后，可在病程日历中一键排期。'}</p>
+          {!readOnly && <button type="button" className="button primary" onClick={onCreate}><Plus />创建第一个治疗方案</button>}
         </div>}
         {templates.length > 0 && displayedTemplates.length === 0 && <div className="empty-state card filtered-empty-state">
           <Search />

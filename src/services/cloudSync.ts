@@ -21,7 +21,14 @@ import { mergeLanSyncSnapshot } from './lanSync'
 import { collectModelAssetRefs } from './mri3dProtocol'
 import { readLocalModelBlob } from './mri3dLocalBlob'
 import { getSecureCloudCredentials } from './secureCloudCredentials'
-import { getBrowserCloudProfile, getBrowserCloudToken, lockBrowserCloud, resumeBrowserCloud } from './browserCloudProfile'
+import {
+  getBrowserCloudProfile,
+  getBrowserCloudToken,
+  isBrowserShareExpired,
+  isBrowserShareMode,
+  lockBrowserCloud,
+  resumeBrowserCloud,
+} from './browserCloudProfile'
 import { normalizedEndpoint } from './cloudEndpoint'
 import { isDicomImage } from './dicomImage'
 
@@ -123,6 +130,27 @@ export interface CloudSyncProgress {
 
 export interface CloudSyncOptions {
   prefetchDicom?: boolean
+}
+
+export type CloudShareLinkStatus = 'active' | 'expired' | 'revoked'
+
+export interface CloudShareLink {
+  id: string
+  label: string
+  createdAt: string
+  expiresAt: string
+  revokedAt?: string
+  status: CloudShareLinkStatus
+}
+
+export interface CreatedCloudShareLink {
+  id: string
+  label: string
+  days: number
+  createdAt: string
+  expiresAt: string
+  shareCode: string
+  shareUrl: string
 }
 
 type ReportCloudProgress = (progress: CloudSyncProgress) => void
@@ -1264,6 +1292,10 @@ async function synchronizeCloudOnce(
   if (!getBrowserCloudProfile() && Capacitor.getPlatform() !== 'android' && !isHarmonyPlatform()) {
     throw new Error('云同步目前支持 Android、鸿蒙和网页版')
   }
+  const readOnlyShare = isBrowserShareMode()
+  if (readOnlyShare && isBrowserShareExpired()) {
+    throw new Error('此分享链接已过期，无法继续访问')
+  }
   let phase = '读取配置'
   try {
     report({ message: '正在读取同步配置' })
@@ -1275,6 +1307,45 @@ async function synchronizeCloudOnce(
     phase = '初始化本机数据'
     report({ message: '正在检查本机同步状态' })
     let state = await syncDeviceId()
+    if (readOnlyShare) {
+      if (state.cloudMergeVersion !== CURRENT_CLOUD_MERGE_VERSION || !state.bootstrapped) {
+        const needsBackfill = (state.cloudMergeVersion ?? 0) < CURRENT_CLOUD_MERGE_VERSION && state.cursor > 0
+        state = {
+          ...state,
+          ...(needsBackfill ? { cursor: 0 } : {}),
+          cloudMergeVersion: CURRENT_CLOUD_MERGE_VERSION,
+          bootstrapped: true,
+          recoveringLegacy: false,
+        }
+        await repository.setCloudSyncState(state)
+      }
+      phase = '拉取云端变更'
+      let pulled = { cursor: state.cursor, received: 0 }
+      if (state.cursor === 0) {
+        const snapshotResult = await pullSnapshot(endpoint, token, state, mergeSnapshot, (step) => { phase = step }, report)
+        if (snapshotResult) {
+          state = { ...state, cursor: snapshotResult.cursor }
+          if (snapshotResult.headCursor > snapshotResult.cursor) {
+            const delta = await pullPages(endpoint, token, state, mergeSnapshot, (step) => { phase = step }, report)
+            pulled = { cursor: delta.cursor, received: snapshotResult.received + delta.received }
+          } else {
+            pulled = { cursor: snapshotResult.cursor, received: snapshotResult.received }
+          }
+        } else {
+          pulled = await pullPages(endpoint, token, state, mergeSnapshot, (step) => { phase = step }, report)
+        }
+      } else {
+        pulled = await pullPages(endpoint, token, state, mergeSnapshot, (step) => { phase = step }, report)
+      }
+      state = { ...state, cursor: pulled.cursor }
+      return {
+        sent: 0,
+        received: pulled.received,
+        cursor: state.cursor,
+        skippedAssets: 0,
+        dicom: { ready: 0, failed: 0 },
+      }
+    }
     if (state.cloudMergeVersion !== CURRENT_CLOUD_MERGE_VERSION) {
       const fromLegacyV1 = (state.cloudMergeVersion ?? 0) < 2
       if (fromLegacyV1) {
@@ -1663,4 +1734,95 @@ export async function cacheExamDicom(images: StoredImage[], report: ReportCloudP
 
 export async function cacheAllReferencedDicom(report: ReportCloudProgress = () => undefined) {
   return cacheReferencedDicom(createCloudAssetSession(), report)
+}
+
+export function buildShareLinkUrl(endpoint: string, shareCode: string, sharePath?: string) {
+  const normalized = normalizedEndpoint(endpoint)
+  const hash = `#share=${encodeURIComponent(shareCode)}&endpoint=${encodeURIComponent(normalized)}`
+  if (typeof window !== 'undefined' && import.meta.env.VITE_CAREJOURNAL_BROWSER === '1') {
+    try {
+      if (window.location.origin && /^https?:$/i.test(window.location.protocol)) {
+        const basePath = window.location.pathname || '/'
+        return `${window.location.origin}${basePath}${hash}`
+      }
+    } catch {
+      // Fall back to server-hosted browser path.
+    }
+  }
+  const basePath = sharePath && sharePath.startsWith('/')
+    ? sharePath.split('#', 1)[0]
+    : '/api/v1/app/'
+  return `${normalized}${basePath}${hash}`
+}
+
+function mapShareEndpointError(error: unknown, fallback: string): never {
+  if (error instanceof CloudHttpError) {
+    if (error.status === 404 || error.status === 405) {
+      throw new Error('当前云同步服务器版本暂不支持限时分享，请先升级服务端')
+    }
+    if (error.status === 403) {
+      throw new Error('只读分享模式无权管理分享链接')
+    }
+    throw new Error(error.message || fallback)
+  }
+  if (error instanceof Error) throw error
+  throw new Error(fallback)
+}
+
+export async function createCloudShareLink(options: { days: number; label?: string }): Promise<CreatedCloudShareLink> {
+  if (isBrowserShareMode()) throw new Error('只读分享模式无权创建新的分享链接')
+  const days = Math.floor(options.days)
+  if (!Number.isInteger(days) || days < 1 || days > 365) {
+    throw new Error('有效天数需为 1~365 之间的整数')
+  }
+  const label = (options.label ?? '').trim()
+  const { endpoint, token } = await cloudSession()
+  try {
+    const result = await authenticatedJson<{
+      id: string
+      label: string
+      days: number
+      createdAt: string
+      expiresAt: string
+      shareCode: string
+      sharePath?: string
+    }>(endpoint, token, 'shares', {
+      method: 'POST',
+      body: JSON.stringify({ days, ...(label ? { label } : {}) }),
+    })
+    return {
+      id: result.id,
+      label: result.label ?? '',
+      days: result.days ?? days,
+      createdAt: result.createdAt,
+      expiresAt: result.expiresAt,
+      shareCode: result.shareCode,
+      shareUrl: buildShareLinkUrl(endpoint, result.shareCode, result.sharePath),
+    }
+  } catch (error) {
+    mapShareEndpointError(error, '创建分享链接失败')
+  }
+}
+
+export async function listCloudShareLinks(): Promise<CloudShareLink[]> {
+  if (isBrowserShareMode()) return []
+  const { endpoint, token } = await cloudSession()
+  try {
+    const result = await authenticatedJson<{ shares?: CloudShareLink[] }>(endpoint, token, 'shares')
+    return Array.isArray(result?.shares) ? result.shares : []
+  } catch (error) {
+    mapShareEndpointError(error, '读取分享列表失败')
+  }
+}
+
+export async function revokeCloudShareLink(shareId: string): Promise<void> {
+  if (isBrowserShareMode()) throw new Error('只读分享模式无权撤销分享链接')
+  const { endpoint, token } = await cloudSession()
+  try {
+    await authenticatedJson(endpoint, token, `shares/${encodeURIComponent(shareId)}/revoke`, {
+      method: 'POST',
+    })
+  } catch (error) {
+    mapShareEndpointError(error, '撤销分享链接失败')
+  }
 }

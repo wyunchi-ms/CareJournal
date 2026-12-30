@@ -94,7 +94,7 @@ function sourcesForChart(
 }
 
 export function ChartsPage() {
-  const { records, events, pins, preferences, savePin, reorderPins, deletePin, savePreferences } = useApp()
+  const { records, events, pins, preferences, savePin, reorderPins, deletePin, savePreferences, readOnlyShare } = useApp()
   const indicatorOrder = preferences.chartIndicatorOrder
   const pinnedIndicatorCodes = preferences.chartPinnedIndicatorCodes
   const indicators = useMemo(
@@ -365,8 +365,8 @@ export function ChartsPage() {
           className={`saved-chart-row${savedChartsReordering ? ' editing' : ''}${draggingPinId === pin.id ? ' sortable-drag-placeholder' : ''}`}
           surfaceClassName="saved-chart-surface"
           editMode={savedChartsReordering}
-          onLongPress={pins.length > 1 ? enterSavedChartsReordering : undefined}
-          actions={[{
+          onLongPress={!readOnlyShare && pins.length > 1 ? enterSavedChartsReordering : undefined}
+          actions={readOnlyShare ? [] : [{
             id: 'delete',
             label: '删除',
             accessibilityLabel: `删除已保存图表 ${pin.title}`,
@@ -415,8 +415,8 @@ export function ChartsPage() {
                 <input
                   type="checkbox"
                   checked={checked}
-                  disabled={checked && detailCycleIds.length === 1}
-                  onChange={() => void toggleDetailCycle(cycle.id)}
+                  disabled={Boolean(readOnlyShare) || (checked && detailCycleIds.length === 1)}
+                  onChange={() => { if (!readOnlyShare) void toggleDetailCycle(cycle.id) }}
                 />
                 <i aria-hidden="true" />
                 <span><strong>{cycle.title}</strong><small>Day 1：{cycle.dayOne}</small></span>
@@ -564,7 +564,7 @@ export function ChartsPage() {
           >
             {showEventMarkers ? <EyeOff /> : <Eye />}
           </button>}
-          <button
+          {!readOnlyShare && <button
             className="icon-button chart-bookmark-button"
             type="button"
             aria-label={currentPin ? '当前图表已收藏' : '添加当前图表到收藏'}
@@ -574,7 +574,7 @@ export function ChartsPage() {
             onClick={() => void pinCurrent()}
           >
             {currentPin ? <BookmarkCheck /> : <Bookmark />}
-          </button>
+          </button>}
         </div>
       </div>}
       {indicators.length === 0

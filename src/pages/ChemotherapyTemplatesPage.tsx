@@ -14,6 +14,7 @@ export function ChemotherapyTemplatesPage() {
     saveChemotherapyTemplate,
     reorderChemotherapyTemplates,
     deleteChemotherapyTemplate,
+    readOnlyShare,
   } = useApp()
   const [selected, setSelected] = useState<ChemotherapyTemplate | 'new' | null>(null)
   const [mode, setMode] = useState<'preview' | 'edit'>('preview')
@@ -57,13 +58,14 @@ export function ChemotherapyTemplatesPage() {
   return <>
     <ChemotherapyTemplateList
       templates={chemotherapyTemplates}
+      readOnly={Boolean(readOnlyShare)}
       onCreate={() => { setSelected('new'); setMode('edit') }}
       onOpen={(template) => { setSelected(template); setMode('preview') }}
       onDuplicate={(template) => void duplicateTemplate(template)}
       onDelete={(template) => { setDeleteError(''); setDeleting(template) }}
       onReorder={reorderChemotherapyTemplates}
     />
-    {selected && <Modal title={selected === 'new' ? '新建治疗方案' : mode === 'preview' ? selected.name : '编辑治疗方案'} onClose={() => setSelected(null)} wide hideClose={selected !== 'new' && mode === 'preview'} headerAction={selected !== 'new' && mode === 'preview' ? <DetailEditButton label="编辑方案" onClick={() => setMode('edit')} /> : undefined}>
+    {selected && <Modal title={selected === 'new' ? '新建治疗方案' : mode === 'preview' ? selected.name : '编辑治疗方案'} onClose={() => setSelected(null)} wide hideClose={selected !== 'new' && mode === 'preview'} headerAction={selected !== 'new' && mode === 'preview' && !readOnlyShare ? <DetailEditButton label="编辑方案" onClick={() => setMode('edit')} /> : undefined}>
       {selected !== 'new' && mode === 'preview'
         ? <ChemotherapyTemplatePreview template={selected} />
         : <ChemotherapyTemplateForm template={selected === 'new' ? undefined : selected} onClose={() => setSelected(null)} />}

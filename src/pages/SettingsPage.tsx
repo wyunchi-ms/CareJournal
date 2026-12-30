@@ -1,12 +1,13 @@
-import { Archive, Check, CheckCircle2, ChevronRight, Download, Eye, EyeOff, Globe2, Info, KeyRound, Moon, RefreshCw, ScanText, ShieldCheck, Sun, Upload } from 'lucide-react'
+import { Archive, Check, CheckCircle2, ChevronRight, Download, Eye, EyeOff, Globe2, Info, KeyRound, LogOut, Moon, RefreshCw, ScanText, Share2, ShieldCheck, Sun, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { ChoicePicker } from '../components/ChoicePicker'
+import { CloudSharePanel } from '../components/CloudSharePanel'
 import { CloudSyncPanel } from '../components/CloudSyncPanel'
 import { ConfirmSheet } from '../components/ConfirmSheet'
 import { LanSyncPanel } from '../components/LanSyncPanel'
-import { Mri3dManageCard } from '../components/mri3d/Mri3dManageCard'
 import { SettingsCollapsibleCard } from '../components/SettingsCollapsibleCard'
 import { BackupPasswordRequiredError, downloadBlob, exportAndroidBackupZip, exportBackup, importBackup } from '../services/backup'
+import { exitBrowserShareMode, getBrowserCloudProfile } from '../services/browserCloudProfile'
 import { createProviderSettings, getLlmProvider, LLM_PROVIDERS } from '../services/llmProviders'
 import { testLlmConnection } from '../services/ocr'
 import { useApp } from '../store/AppContext'
@@ -17,9 +18,19 @@ import { LocaleFields } from '../components/LocaleSetup'
 import { localeText, regionLabel } from '../services/localization'
 import { APP_VERSION_LABEL } from '../version'
 
+function formatShareExpiry(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManagedGlobally?: boolean }) {
-  const { preferences, savePreferences, events, chemotherapyTemplates, records, mriModels = [], pins, reimbursementPlans, restoreBackup } = useApp()
+  const { preferences, savePreferences, events, chemotherapyTemplates, records, mriModels = [], pins, reimbursementPlans, restoreBackup, readOnlyShare, cloudSync, syncCloudNow } = useApp()
   const [form, setForm] = useState(preferences)
+  const [exitingShare, setExitingShare] = useState(false)
+  const browserProfile = getBrowserCloudProfile()
+  const cloudConfigured = !readOnlyShare && (Boolean(browserProfile) || form.cloudSyncEnabled === true)
   const [llmExpanded, setLlmExpanded] = useState(() => window.location.hash.endsWith('#llm-settings'))
   const [localeExpanded, setLocaleExpanded] = useState(false)
   const [localeMessage, setLocaleMessage] = useState('')
@@ -168,101 +179,136 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
 
   return <>
     <div className="settings-layout" aria-busy={isParsingBackup}>
-      <SettingsCollapsibleCard
-        id="llm-settings"
-        className="llm-settings-card"
-        icon={<KeyRound />}
-        title="智能识别服务"
-        summary={`${activeProvider.label} · ${providerConfigured ? activeProviderSettings.model : '尚未配置'}`}
-        expanded={llmExpanded}
-        onToggle={() => setLlmExpanded((value) => !value)}
-      >
-        <div className="llm-provider-mobile">
-          <ChoicePicker
-            label="模型服务商"
-            options={LLM_PROVIDERS.map((provider) => ({ value: provider.id, label: provider.label, description: provider.description }))}
-            value={form.llm.activeProvider}
-            onChange={(value) => selectProvider(value as LlmProviderId)}
-            orderByRecent={false}
-          />
-        </div>
-        <div className="llm-provider-workspace">
-          <nav className="llm-provider-list" aria-label="模型服务商">
-            <span>服务商</span>
-            {LLM_PROVIDERS.map((provider) => {
-              const configured = form.llm.providers[provider.id]
-              const complete = Boolean(configured?.endpoint.trim() && configured.apiKey.trim() && configured.model.trim())
-              return <button key={provider.id} type="button" className={provider.id === form.llm.activeProvider ? 'active' : ''} aria-pressed={provider.id === form.llm.activeProvider} onClick={() => selectProvider(provider.id)}>
-                <span><strong>{provider.label}</strong><small>{provider.description}</small></span>
-                {complete && <Check aria-label="已配置" />}
-              </button>
-            })}
-          </nav>
-          <div className="llm-provider-detail">
-            <div className="llm-provider-detail-heading">
-              <div><span>当前使用</span><h3>{activeProvider.label}</h3><p>{activeProvider.description}</p></div>
+      {readOnlyShare ? (
+        <section className="card share-readonly-info-card">
+          <div className="share-readonly-info-head">
+            <span className="settings-icon" aria-hidden="true"><Share2 /></span>
+            <div>
+              <h2>只读分享访问</h2>
+              <p>{readOnlyShare.label ? `${readOnlyShare.label} · ` : ''}通过限时分享链接访问，所有病程与检查数据仅限查看。</p>
             </div>
-            <div className="llm-provider-form">
-              <label>API Key<span className="password-input"><input type={showKey ? 'text' : 'password'} value={activeProviderSettings.apiKey} onChange={(e) => updateProvider('apiKey', e.target.value)} autoComplete="off" /><button type="button" className="icon-button" onClick={() => setShowKey((value) => !value)} aria-label={showKey ? '隐藏密钥' : '显示密钥'} title={showKey ? '隐藏密钥' : '显示密钥'}>{showKey ? <EyeOff /> : <Eye />}</button></span></label>
-              <label>API 地址<input type="url" value={activeProviderSettings.endpoint} onChange={(e) => updateProvider('endpoint', e.target.value)} placeholder={activeProvider.endpointPlaceholder} /></label>
-              <label>模型<input value={activeProviderSettings.model} onChange={(e) => updateProvider('model', e.target.value)} placeholder={activeProvider.modelPlaceholder} />{activeProvider.id === 'azure-openai' && <small>填写 Azure 部署名称，地址以 /openai/v1 结尾。</small>}</label>
-            </div>
-            {connectionMessage && <p className={`connection-status ${connectionStatus}`} role="status">{connectionStatus === 'success' && <CheckCircle2 />}{connectionMessage}</p>}
-            <div className="form-actions"><button className="button secondary" onClick={() => void test()} disabled={connectionStatus === 'testing'}>测试连接</button><button className="button primary" onClick={() => void save()}>保存配置</button></div>
           </div>
-        </div>
-        <label className="privacy-ocr-setting"><span className="settings-icon"><ScanText /></span><span><strong>PaddleOCR 本地脱敏</strong><small>{form.localPrivacyOcrEnabled
-          ? '已开启：图片与 PDF 仅在本机提取并移除身份信息后发送，不上传原图。'
-          : '未开启时图片识别会发送原图；开启后先在本机脱敏提取文字，亦支持非视觉模型。'}</small></span><input type="checkbox" aria-label="PaddleOCR 本地脱敏" checked={form.localPrivacyOcrEnabled} onChange={(e) => setForm((current) => ({ ...current, localPrivacyOcrEnabled: e.target.checked }))} /></label>
-      </SettingsCollapsibleCard>
-      <CloudSyncPanel onEnabledChange={(cloudSyncEnabled) => setForm((current) => ({ ...current, cloudSyncEnabled }))} />
-      {!lanSyncManagedGlobally && <LanSyncPanel />}
-      <Mri3dManageCard />
-      <SettingsCollapsibleCard
-        className="backup-entry-card"
-        icon={<Archive />}
-        title="备份与恢复"
-        summary="导出或恢复 ZIP 完整备份"
-        expanded={backupExpanded}
-        onToggle={() => setBackupExpanded((value) => !value)}
-      >
-        <div className="form-actions backup-actions">
-          <button className="button secondary" onClick={() => void handleExport()} disabled={isExporting || isImporting}>
-            <Download aria-hidden="true" /> {isExporting ? '正在导出…' : '导出备份'}
-          </button>
-          <button className="button secondary" onClick={() => void handleImportClick()} disabled={isExporting || isImporting}>
-            <Upload aria-hidden="true" /> {isImporting ? '正在读取…' : '导入备份'}
-          </button>
-          <input
-            type="file"
-            ref={fileInputRef}
-            style={{ display: 'none' }}
-            accept=".zip,application/zip,.json,application/json,application/x-carejournal+json"
-            onChange={handleFileSelected}
-          />
-        </div>
-        {backupError && <p className="connection-status failed" role="alert">{backupError}</p>}
-        {backupSuccess && <p className="connection-status success" role="status"><CheckCircle2 />{backupSuccess}</p>}
-
-        {showPasswordPrompt && (
-          <div className="password-prompt">
-            <p>该旧版备份文件需要密码才能解密：</p>
-            <label>
-              备份密码
-              <input
-                type="password"
-                value={importPassword}
-                onChange={(e) => setImportPassword(e.target.value)}
-                placeholder="请输入密码"
+          <dl className="share-readonly-meta">
+            <div><dt>有效期至</dt><dd className="tabular-nums">{formatShareExpiry(readOnlyShare.expiresAt)}</dd></div>
+            <div><dt>最新同步</dt><dd className="tabular-nums">{cloudSync.lastResult?.completedAt ? formatShareExpiry(new Date(cloudSync.lastResult.completedAt).toISOString()) : '尚未同步'}</dd></div>
+          </dl>
+          {cloudSync.error && <p className="connection-status failed" role="alert">{cloudSync.error}</p>}
+          <div className="form-actions">
+            <button type="button" className="button secondary" disabled={cloudSync.syncing} onClick={() => void syncCloudNow()}>
+              <RefreshCw aria-hidden="true" /> {cloudSync.syncing ? '刷新中…' : '刷新最新数据'}
+            </button>
+            <button
+              type="button"
+              className="button secondary"
+              disabled={exitingShare}
+              onClick={() => {
+                setExitingShare(true)
+                void exitBrowserShareMode()
+              }}
+            >
+              <LogOut aria-hidden="true" /> {exitingShare ? '正在清除缓存…' : '退出并清除临时缓存'}
+            </button>
+          </div>
+        </section>
+      ) : (
+        <>
+          <SettingsCollapsibleCard
+            id="llm-settings"
+            className="llm-settings-card"
+            icon={<KeyRound />}
+            title="智能识别服务"
+            summary={`${activeProvider.label} · ${providerConfigured ? activeProviderSettings.model : '尚未配置'}`}
+            expanded={llmExpanded}
+            onToggle={() => setLlmExpanded((value) => !value)}
+          >
+            <div className="llm-provider-mobile">
+              <ChoicePicker
+                label="模型服务商"
+                options={LLM_PROVIDERS.map((provider) => ({ value: provider.id, label: provider.label, description: provider.description }))}
+                value={form.llm.activeProvider}
+                onChange={(value) => selectProvider(value as LlmProviderId)}
+                orderByRecent={false}
               />
-            </label>
-            <div className="form-actions">
-              <button className="button secondary" onClick={() => { setShowPasswordPrompt(false); setPendingImportFile(null); setImportPassword(''); setBackupError('') }}>取消</button>
-              <button className="button primary" onClick={() => void handlePasswordSubmit()} disabled={!importPassword}>重试导入</button>
             </div>
-          </div>
-        )}
-      </SettingsCollapsibleCard>
+            <div className="llm-provider-workspace">
+              <nav className="llm-provider-list" aria-label="模型服务商">
+                <span>服务商</span>
+                {LLM_PROVIDERS.map((provider) => {
+                  const configured = form.llm.providers[provider.id]
+                  const complete = Boolean(configured?.endpoint.trim() && configured.apiKey.trim() && configured.model.trim())
+                  return <button key={provider.id} type="button" className={provider.id === form.llm.activeProvider ? 'active' : ''} aria-pressed={provider.id === form.llm.activeProvider} onClick={() => selectProvider(provider.id)}>
+                    <span><strong>{provider.label}</strong><small>{provider.description}</small></span>
+                    {complete && <Check aria-label="已配置" />}
+                  </button>
+                })}
+              </nav>
+              <div className="llm-provider-detail">
+                <div className="llm-provider-detail-heading">
+                  <div><span>当前使用</span><h3>{activeProvider.label}</h3><p>{activeProvider.description}</p></div>
+                </div>
+                <div className="llm-provider-form">
+                  <label>API Key<span className="password-input"><input type={showKey ? 'text' : 'password'} value={activeProviderSettings.apiKey} onChange={(e) => updateProvider('apiKey', e.target.value)} autoComplete="off" /><button type="button" className="icon-button" onClick={() => setShowKey((value) => !value)} aria-label={showKey ? '隐藏密钥' : '显示密钥'} title={showKey ? '隐藏密钥' : '显示密钥'}>{showKey ? <EyeOff /> : <Eye />}</button></span></label>
+                  <label>API 地址<input type="url" value={activeProviderSettings.endpoint} onChange={(e) => updateProvider('endpoint', e.target.value)} placeholder={activeProvider.endpointPlaceholder} /></label>
+                  <label>模型<input value={activeProviderSettings.model} onChange={(e) => updateProvider('model', e.target.value)} placeholder={activeProvider.modelPlaceholder} />{activeProvider.id === 'azure-openai' && <small>填写 Azure 部署名称，地址以 /openai/v1 结尾。</small>}</label>
+                </div>
+                {connectionMessage && <p className={`connection-status ${connectionStatus}`} role="status">{connectionStatus === 'success' && <CheckCircle2 />}{connectionMessage}</p>}
+                <div className="form-actions"><button className="button secondary" onClick={() => void test()} disabled={connectionStatus === 'testing'}>测试连接</button><button className="button primary" onClick={() => void save()}>保存配置</button></div>
+              </div>
+            </div>
+            <label className="privacy-ocr-setting"><span className="settings-icon"><ScanText /></span><span><strong>PaddleOCR 本地脱敏</strong><small>{form.localPrivacyOcrEnabled
+              ? '已开启：图片与 PDF 仅在本机提取并移除身份信息后发送，不上传原图。'
+              : '未开启时图片识别会发送原图；开启后先在本机脱敏提取文字，亦支持非视觉模型。'}</small></span><input type="checkbox" aria-label="PaddleOCR 本地脱敏" checked={form.localPrivacyOcrEnabled} onChange={(e) => setForm((current) => ({ ...current, localPrivacyOcrEnabled: e.target.checked }))} /></label>
+          </SettingsCollapsibleCard>
+          <CloudSyncPanel onEnabledChange={(cloudSyncEnabled) => setForm((current) => ({ ...current, cloudSyncEnabled }))} />
+          <CloudSharePanel cloudConfigured={cloudConfigured} />
+          {!lanSyncManagedGlobally && <LanSyncPanel />}
+          <SettingsCollapsibleCard
+            className="backup-entry-card"
+            icon={<Archive />}
+            title="备份与恢复"
+            summary="导出或恢复 ZIP 完整备份"
+            expanded={backupExpanded}
+            onToggle={() => setBackupExpanded((value) => !value)}
+          >
+            <div className="form-actions backup-actions">
+              <button className="button secondary" onClick={() => void handleExport()} disabled={isExporting || isImporting}>
+                <Download aria-hidden="true" /> {isExporting ? '正在导出…' : '导出备份'}
+              </button>
+              <button className="button secondary" onClick={() => void handleImportClick()} disabled={isExporting || isImporting}>
+                <Upload aria-hidden="true" /> {isImporting ? '正在读取…' : '导入备份'}
+              </button>
+              <input
+                type="file"
+                ref={fileInputRef}
+                style={{ display: 'none' }}
+                accept=".zip,application/zip,.json,application/json,application/x-carejournal+json"
+                onChange={handleFileSelected}
+              />
+            </div>
+            {backupError && <p className="connection-status failed" role="alert">{backupError}</p>}
+            {backupSuccess && <p className="connection-status success" role="status"><CheckCircle2 />{backupSuccess}</p>}
+
+            {showPasswordPrompt && (
+              <div className="password-prompt">
+                <p>该旧版备份文件需要密码才能解密：</p>
+                <label>
+                  备份密码
+                  <input
+                    type="password"
+                    value={importPassword}
+                    onChange={(e) => setImportPassword(e.target.value)}
+                    placeholder="请输入密码"
+                  />
+                </label>
+                <div className="form-actions">
+                  <button className="button secondary" onClick={() => { setShowPasswordPrompt(false); setPendingImportFile(null); setImportPassword(''); setBackupError('') }}>取消</button>
+                  <button className="button primary" onClick={() => void handlePasswordSubmit()} disabled={!importPassword}>重试导入</button>
+                </div>
+              </div>
+            )}
+          </SettingsCollapsibleCard>
+        </>
+      )}
 
       {confirmImportData && (
         <ConfirmSheet

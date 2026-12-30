@@ -13,7 +13,14 @@ import { buildIndicatorOrganizationPlan, collectIndicatorGroups, indicatorInvent
 import { buildVocabulary } from '../services/vocabulary'
 import { keepHospitalReimbursementMaterials } from '../services/reimbursement'
 import { createLanSyncSnapshot, mergeLanSyncSnapshot, previewLanSyncSnapshot, type LanSyncKindFilter } from '../services/lanSync'
-import { canResumeBrowserCloud, getBrowserCloudProfile, getBrowserCloudToken } from '../services/browserCloudProfile'
+import {
+  canResumeBrowserCloud,
+  getBrowserCloudProfile,
+  getBrowserCloudToken,
+  getBrowserShareMeta,
+  isBrowserShareMode,
+  type BrowserShareMeta,
+} from '../services/browserCloudProfile'
 import { synchronizeCloud, type CloudSyncProgress } from '../services/cloudSync'
 import { gcLocalModelBlobs } from '../services/mri3dLocalBlob'
 import type { AppPreferences, BackupPayload, ChartPin, ChemotherapyTemplate, DynamicVocabulary, ExamRecord, LanSyncMergeSummary, LanSyncPreview, LanSyncSnapshot, MediaAsset, Mri3dModel, OcrQueueItem, ReimbursementPlan, StoredImage, TreatmentEvent } from '../types'
@@ -105,6 +112,7 @@ interface AppState {
   cloudSync: CloudSyncRuntimeState
   syncCloudNow: (options?: CloudSyncRunOptions) => Promise<CloudSyncResult | null>
   clearCloudSyncError: () => void
+  readOnlyShare: BrowserShareMeta | null
 }
 
 const AppContext = createContext<AppState | null>(null)
@@ -181,16 +189,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
       pinsRef.current = sortedPins
       setPins(sortedPins)
       const browserProfile = getBrowserCloudProfile()
-      const cloudEnabledOnLoad = Boolean(browserProfile) || (loadedPreferences[0]
+      const shareModeOnLoad = isBrowserShareMode()
+      const cloudEnabledOnLoad = !shareModeOnLoad && (Boolean(browserProfile) || (loadedPreferences[0]
         ? normalizeAppPreferences(loadedPreferences[0]).cloudSyncEnabled === true
-        : false)
+        : false))
       if (loadedPreferences[0]) {
         const migratedPreferences = normalizeAppPreferences(loadedPreferences[0])
-        setPreferences(migratedPreferences)
+        const effectivePreferences = shareModeOnLoad
+          ? { ...migratedPreferences, locale: { ...migratedPreferences.locale, setupCompleted: true }, cloudSyncEnabled: false }
+          : migratedPreferences
+        setPreferences(effectivePreferences)
         repository.setCloudSyncEnabled(cloudEnabledOnLoad)
-        if (JSON.stringify(migratedPreferences) !== JSON.stringify(loadedPreferences[0])) {
+        if (!shareModeOnLoad && JSON.stringify(migratedPreferences) !== JSON.stringify(loadedPreferences[0])) {
           await repository.put('preferences', 'main', migratedPreferences)
         }
+      } else if (shareModeOnLoad) {
+        setPreferences((current) => ({ ...current, locale: { ...current.locale, setupCompleted: true }, cloudSyncEnabled: false }))
+        repository.setCloudSyncEnabled(false)
       } else if (browserProfile) {
         repository.setCloudSyncEnabled(true)
       }
@@ -300,34 +315,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return catalog.reimbursementPlans[0]
   }, [storeCatalogAssets])
 
-  const saveEvent = useCallback(async (event: TreatmentEvent) => {
-    await repository.put('event', event.id, event)
-    setEvents((current) => byDateDescending([...current.filter((item) => item.id !== event.id), event]))
+  const assertWritable = useCallback(() => {
+    if (isBrowserShareMode()) throw new Error('只读分享模式无法修改数据')
   }, [])
 
+  const saveEvent = useCallback(async (event: TreatmentEvent) => {
+    assertWritable()
+    await repository.put('event', event.id, event)
+    setEvents((current) => byDateDescending([...current.filter((item) => item.id !== event.id), event]))
+  }, [assertWritable])
+
   const saveEvents = useCallback(async (nextEvents: TreatmentEvent[]) => {
+    assertWritable()
     for (const event of nextEvents) await repository.put('event', event.id, event)
     const updatedById = new Map(nextEvents.map((event) => [event.id, event]))
     setEvents((current) => byDateDescending([
       ...current.filter((event) => !updatedById.has(event.id)),
       ...nextEvents,
     ]))
-  }, [])
+  }, [assertWritable])
 
   const deleteEvent = useCallback(async (id: string) => {
+    assertWritable()
     await repository.remove('event', id)
     setEvents((current) => current.filter((item) => item.id !== id))
-  }, [])
+  }, [assertWritable])
 
   const saveChemotherapyTemplate = useCallback(async (template: ChemotherapyTemplate) => {
+    assertWritable()
     await repository.put('chemotherapyTemplate', template.id, template)
     setChemotherapyTemplates((current) => sortTreatmentTemplates([
       ...current.filter((item) => item.id !== template.id),
       template,
     ]))
-  }, [])
+  }, [assertWritable])
 
   const reorderChemotherapyTemplates = useCallback(async (orderedIds: string[]) => {
+    assertWritable()
     const orderById = new Map(orderedIds.map((id, index) => [id, index]))
     const reordered = sortTreatmentTemplates(chemotherapyTemplates.map((template) => ({
       ...template,
@@ -335,14 +359,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     })))
     await Promise.all(reordered.map((template) => repository.put('chemotherapyTemplate', template.id, template)))
     setChemotherapyTemplates(reordered)
-  }, [chemotherapyTemplates])
+  }, [assertWritable, chemotherapyTemplates])
 
   const deleteChemotherapyTemplate = useCallback(async (id: string) => {
+    assertWritable()
     await repository.remove('chemotherapyTemplate', id)
     setChemotherapyTemplates((current) => current.filter((item) => item.id !== id))
-  }, [])
+  }, [assertWritable])
 
   const saveRecord = useCallback(async (record: ExamRecord) => {
+    assertWritable()
     let deduplicatedRecord = await registerRecordMedia({ ...record, images: deduplicateStoredImages(record.images) })
     const linkedEvents = events.filter((event) => event.type === 'examination' && event.linkedRecordIds.includes(deduplicatedRecord.id))
     const hasSampleDate = /^\d{4}-\d{2}-\d{2}$/.test(deduplicatedRecord.sampleDate)
@@ -384,9 +410,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const removedIds = new Set(linkedEvents.map((event) => event.id))
       setEvents((current) => current.filter((event) => !removedIds.has(event.id)))
     }
-  }, [events, registerRecordMedia])
+  }, [assertWritable, events, registerRecordMedia])
 
   const saveImportedRecords = useCallback(async (incoming: ExamRecord[], createdEvents: TreatmentEvent[]) => {
+    assertWritable()
     let added = 0
     let merged = 0
     const nextRecords = [...recordsRef.current]
@@ -418,9 +445,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setRecords(sortedRecords)
     setEvents((current) => byDateDescending([...current, ...acceptedEvents]))
     return { added, merged }
-  }, [registerRecordMedia])
+  }, [assertWritable, registerRecordMedia])
 
   const rerecognizeRecord = useCallback(async (id: string) => {
+    assertWritable()
     const storedRecord = recordsRef.current.find((record) => record.id === id)
     if (!storedRecord) throw new Error('找不到要重新识别的检查记录')
     const original = { ...storedRecord, images: deduplicateStoredImages(storedRecord.images) }
@@ -451,9 +479,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const updated = mergeRecognizedRecord(original, recognizedRecords, maximumAttempts)
     await saveRecord(updated)
     return updated
-  }, [preferences.llm, preferences.localPrivacyOcrEnabled, preferences.locale, saveRecord, vocabulary])
+  }, [assertWritable, preferences.llm, preferences.localPrivacyOcrEnabled, preferences.locale, saveRecord, vocabulary])
 
   const saveMriModel = useCallback(async (model: Mri3dModel) => {
+    assertWritable()
     const normalized: Mri3dModel = {
       ...model,
       linkedRecordIds: [...new Set(model.linkedRecordIds.filter(Boolean))],
@@ -466,25 +495,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
     ])
     mriModelsRef.current = nextModels
     setMriModels(nextModels)
-  }, [])
+  }, [assertWritable])
 
   const deleteMriModel = useCallback(async (id: string) => {
+    assertWritable()
     await repository.remove('mriModel', id)
     const nextModels = mriModelsRef.current.filter((item) => item.id !== id)
     mriModelsRef.current = nextModels
     setMriModels(nextModels)
     void gcLocalModelBlobs(nextModels).catch(console.warn)
-  }, [])
+  }, [assertWritable])
 
   const unlinkMriModelFromRecord = useCallback(async (modelId: string, recordId: string) => {
+    assertWritable()
     const existing = mriModelsRef.current.find((item) => item.id === modelId)
     if (!existing) return
     const remainingIds = existing.linkedRecordIds.filter((id) => id !== recordId)
     if (remainingIds.length === existing.linkedRecordIds.length) return
     await saveMriModel({ ...existing, linkedRecordIds: remainingIds })
-  }, [saveMriModel])
+  }, [assertWritable, saveMriModel])
 
   const deleteRecord = useCallback(async (id: string) => {
+    assertWritable()
     const record = records.find((item) => item.id === id)
     await repository.remove('record', id)
     for (const eventId of record?.linkedEventIds ?? []) {
@@ -513,26 +545,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setMriModels(nextModels)
     }
     void garbageCollectNativeImages(nextRecords, ocrJobsRef.current, reimbursementPlansRef.current).catch(console.warn)
-  }, [records])
+  }, [assertWritable, records])
 
   const saveReimbursementPlan = useCallback(async (plan: ReimbursementPlan) => {
+    assertWritable()
     const hospitalPlan = await registerReimbursementMedia(keepHospitalReimbursementMaterials(plan))
     await repository.put('reimbursementPlan', hospitalPlan.id, compactReimbursementMedia(hospitalPlan))
     setReimbursementPlans((current) => byDateDescending([
       ...current.filter((item) => item.id !== hospitalPlan.id),
       hospitalPlan,
     ]))
-  }, [registerReimbursementMedia])
+  }, [assertWritable, registerReimbursementMedia])
 
   const deleteReimbursementPlan = useCallback(async (id: string) => {
+    assertWritable()
     await repository.remove('reimbursementPlan', id)
     const nextPlans = reimbursementPlansRef.current.filter((item) => item.id !== id)
     reimbursementPlansRef.current = nextPlans
     setReimbursementPlans(nextPlans)
     void garbageCollectNativeImages(recordsRef.current, ocrJobsRef.current, nextPlans).catch(console.warn)
-  }, [])
+  }, [assertWritable])
 
   const savePin = useCallback(async (pin: ChartPin) => {
+    assertWritable()
     const existing = pinsRef.current.find((item) => item.id === pin.id)
     const orderedPins = sortChartPins(pinsRef.current)
     const firstOrder = orderedPins.find((item) => Number.isFinite(item.sortOrder))?.sortOrder
@@ -544,9 +579,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const nextPins = sortChartPins([...pinsRef.current.filter((item) => item.id !== normalizedPin.id), normalizedPin])
     pinsRef.current = nextPins
     setPins(nextPins)
-  }, [])
+  }, [assertWritable])
 
   const reorderPins = useCallback(async (orderedIds: string[]) => {
+    assertWritable()
     const orderById = new Map(orderedIds.map((id, index) => [id, index]))
     const reordered = sortChartPins(pinsRef.current.map((pin) => ({
       ...pin,
@@ -555,19 +591,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await Promise.all(reordered.map((pin) => repository.put('pin', pin.id, pin)))
     pinsRef.current = reordered
     setPins(reordered)
-  }, [])
+  }, [assertWritable])
 
   const deletePin = useCallback(async (id: string) => {
+    assertWritable()
     await repository.remove('pin', id)
     const nextPins = pinsRef.current.filter((item) => item.id !== id)
     pinsRef.current = nextPins
     setPins(nextPins)
-  }, [])
+  }, [assertWritable])
 
   const savePreferences = useCallback(async (next: AppPreferences) => {
-    await repository.put('preferences', 'main', next)
-    repository.setCloudSyncEnabled(next.cloudSyncEnabled === true)
-    setPreferences(next)
+    const shareMode = isBrowserShareMode()
+    const effective = shareMode ? { ...next, cloudSyncEnabled: false } : next
+    await repository.put('preferences', 'main', effective)
+    repository.setCloudSyncEnabled(!shareMode && effective.cloudSyncEnabled === true)
+    setPreferences(effective)
   }, [])
 
   const getIndicatorInventory = useCallback(() => collectIndicatorGroups(recordsRef.current), [])
@@ -580,6 +619,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const organizeIndicators = useCallback(async (merges: IndicatorMerge[], inventory: IndicatorGroup[]) => {
+    assertWritable()
     if (organizingIndicatorsRef.current) throw new Error('指标整理正在保存，请稍候')
     if (processingOcrRef.current || ocrJobsRef.current.some((job) => job.status === 'queued' || job.status === 'processing')) {
       throw new Error('请等待识别队列完成后再整理指标')
@@ -611,7 +651,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } finally {
       organizingIndicatorsRef.current = false
     }
-  }, [preferences])
+  }, [assertWritable, preferences])
 
   const updateOcrJob = useCallback(async (id: string, changes: Partial<OcrQueueItem>) => {
     const current = ocrJobsRef.current.find((job) => job.id === id)
@@ -624,6 +664,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [registerOcrJobMedia])
 
   const enqueueOcrImage = useCallback(async (image: StoredImage) => {
+    assertWritable()
     const alreadyStored = recordsRef.current.some((record) => record.images.some((stored) => sameStoredImage(stored, image)))
     const alreadyQueued = ocrJobsRef.current.some((job) => job.status !== 'completed' && sameStoredImage(job.image, image))
     if (alreadyStored || alreadyQueued) return false
@@ -644,7 +685,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setOcrJobs(nextJobs)
     await repository.put('ocrJob', job.id, compactOcrJobMedia(job))
     return true
-  }, [registerOcrJobMedia])
+  }, [assertWritable, registerOcrJobMedia])
 
   const retryOcrJob = useCallback(async (id: string) => {
     await updateOcrJob(id, { status: 'queued', phase: 'waiting', progress: 0, attempts: 0, error: undefined, resultRecordIds: [] })
@@ -675,6 +716,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const restoreBackup = useCallback(async (payload: BackupPayload) => {
+    assertWritable()
     const legacyRecords = payload.records.map((record) => {
       const migrated = normalizeEntityPayload('record', record)
       return { ...migrated, images: deduplicateStoredImages(migrated.images) }
@@ -733,9 +775,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setReimbursementPlans(sortedReimbursementPlans)
     setPreferences(nextPreferences)
     void garbageCollectNativeImages(sortedRecords, [], sortedReimbursementPlans).catch(console.warn)
-  }, [preferences.cloudSyncEnabled, preferences.llm, preferences.locale])
+  }, [assertWritable, preferences.cloudSyncEnabled, preferences.llm, preferences.locale])
 
   const deduplicateImagesGlobally = useCallback(async (): Promise<ImageDeduplicationResult> => {
+    assertWritable()
     const fingerprinted = await addMissingVisualFingerprints(recordsRef.current, reimbursementPlansRef.current)
     const catalog = reconcileMediaCatalog(
       fingerprinted.records,
@@ -764,9 +807,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       attachmentsRemoved: catalog.duplicateReimbursementAttachmentsRemoved,
       filesDeleted,
     }
-  }, [storeCatalogAssets])
+  }, [assertWritable, storeCatalogAssets])
 
   const mergeLanSnapshot = useCallback(async (snapshot: LanSyncSnapshot, options?: { include?: LanSyncKindFilter; fromCloud?: boolean }) => {
+    if (!options?.fromCloud) assertWritable()
     const merged = await mergeLanSyncSnapshot(snapshot, options)
     setEvents(byDateDescending(merged.events))
     setChemotherapyTemplates(sortTreatmentTemplates(merged.chemotherapyTemplates))
@@ -785,7 +829,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     mediaAssetsRef.current = merged.assets
     void garbageCollectNativeImages(nextRecords, ocrJobsRef.current, nextPlans).catch(console.warn)
     return merged.summary
-  }, [])
+  }, [assertWritable])
 
   const storeLanAsset = useCallback(async (asset: MediaAsset) => {
     const stored = await persistStoredImage(asset)
@@ -824,6 +868,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const browserProfile = getBrowserCloudProfile()
+  const readOnlyShare = getBrowserShareMeta() ?? null
   const cloudSyncAvailable = browserProfile
     ? Boolean(getBrowserCloudToken() || canResumeBrowserCloud())
     : preferences.cloudSyncEnabled === true
@@ -886,7 +931,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!ready || !cloudSyncAvailable) return
     const currentProfile = getBrowserCloudProfile()
-    const key = currentProfile ? `browser:${currentProfile.endpoint}:${currentProfile.username}` : 'native'
+    const shareMeta = getBrowserShareMeta()
+    const key = shareMeta
+      ? `share:${currentProfile?.endpoint ?? ''}:${shareMeta.shareId}`
+      : currentProfile
+        ? `browser:${currentProfile.endpoint}:${currentProfile.username}`
+        : 'native'
     if (autoSyncedKeyRef.current === key) return
     autoSyncedKeyRef.current = key
     void syncCloudNow({ silent: true })
@@ -1029,7 +1079,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     cloudSync,
     syncCloudNow,
     clearCloudSyncError,
-  }), [ready, startupMessage, storageError, events, chemotherapyTemplates, records, mriModels, reimbursementPlans, pins, ocrJobs, ocrQueueStats, preferences, vocabulary, saveEvent, saveEvents, deleteEvent, saveChemotherapyTemplate, reorderChemotherapyTemplates, deleteChemotherapyTemplate, saveRecord, organizeIndicators, getIndicatorInventory, reviewMerges, saveImportedRecords, rerecognizeRecord, deleteRecord, saveMriModel, deleteMriModel, unlinkMriModelFromRecord, saveReimbursementPlan, deleteReimbursementPlan, savePin, reorderPins, deletePin, savePreferences, restoreBackup, deduplicateImagesGlobally, mergeLanSnapshot, storeLanAsset, finalizeLanAssets, enqueueOcrImage, retryOcrJob, retryAllFailedOcrJobs, removeOcrJob, clearCompletedOcrJobs, cloudSyncAvailable, cloudSync, syncCloudNow, clearCloudSyncError])
+    readOnlyShare,
+  }), [ready, startupMessage, storageError, events, chemotherapyTemplates, records, mriModels, reimbursementPlans, pins, ocrJobs, ocrQueueStats, preferences, vocabulary, saveEvent, saveEvents, deleteEvent, saveChemotherapyTemplate, reorderChemotherapyTemplates, deleteChemotherapyTemplate, saveRecord, organizeIndicators, getIndicatorInventory, reviewMerges, saveImportedRecords, rerecognizeRecord, deleteRecord, saveMriModel, deleteMriModel, unlinkMriModelFromRecord, saveReimbursementPlan, deleteReimbursementPlan, savePin, reorderPins, deletePin, savePreferences, restoreBackup, deduplicateImagesGlobally, mergeLanSnapshot, storeLanAsset, finalizeLanAssets, enqueueOcrImage, retryOcrJob, retryAllFailedOcrJobs, removeOcrJob, clearCompletedOcrJobs, cloudSyncAvailable, cloudSync, syncCloudNow, clearCloudSyncError, readOnlyShare])
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>
 }

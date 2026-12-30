@@ -172,7 +172,7 @@ describe('record type filter', () => {
     expect(screen.queryByRole('heading', { name: /指标明细/ })).not.toBeInTheDocument()
   })
 
-  it('offers a direct MRI shortcut that filters records and opens the series viewer', () => {
+  it('filters MRI records through the filter picker without showing a duplicate MRI toolbar shortcut', () => {
     records.push({
       ...record('mri-shortcut', 'MRI'),
       sampleDate: '2026-08-03',
@@ -186,9 +186,13 @@ describe('record type filter', () => {
       }],
     })
     render(<MemoryRouter><RecordsPage /></MemoryRouter>)
-    const shortcut = screen.getByRole('button', { name: /核磁影像 2 份检查/ })
-    fireEvent.click(shortcut)
-    expect(shortcut).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('button', { name: /核磁影像/ })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '筛选检查记录：全部记录' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /磁共振（MRI）.*2 份记录/ }))
+    fireEvent.click(screen.getByRole('button', { name: '完成' }))
+
+    expect(screen.getByRole('button', { name: '移除类型筛选：磁共振（MRI）' })).toBeInTheDocument()
     expect(screen.getByText('显示 2 条')).toBeInTheDocument()
     fireEvent.click(document.querySelector('.record-row')!)
     fireEvent.click(screen.getByRole('button', { name: '打开影像' }))
@@ -690,7 +694,7 @@ describe('record type filter', () => {
     try {
       render(<MemoryRouter><RecordsPage /></MemoryRouter>)
       const toolbar = document.querySelector('.records-toolbar')!
-      expect(toolbar).toContainElement(screen.getByRole('button', { name: /核磁影像/ }))
+      expect(toolbar).not.toContainElement(screen.queryByRole('button', { name: /核磁影像/ }))
       expect(toolbar).toContainElement(screen.getByRole('button', { name: /更多筛选/ }))
 
       const split = document.querySelector('.browser-records-split')!

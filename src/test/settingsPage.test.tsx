@@ -397,4 +397,56 @@ describe('SettingsPage', () => {
     expect(screen.getByText('确认覆盖本地数据？')).toBeInTheDocument()
     expect(document.querySelector('.settings-layout')).toHaveAttribute('aria-busy', 'false')
   })
+
+  it('shows the time-limited share panel only when cloud sync is configured and lets the owner create and revoke links', async () => {
+    // Cloud not configured -> panel hidden
+    const { unmount } = render(<SettingsPage />)
+    expect(screen.queryByRole('button', { name: /限时分享/ })).not.toBeInTheDocument()
+    unmount()
+
+    // Cloud configured -> panel visible
+    cloudState.enabled = true
+    const createdShare = {
+      id: 'share1234567890ab',
+      label: '给主治医生',
+      days: 3,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      expiresAt: '2026-08-04T00:00:00.000Z',
+      shareCode: 'cjsh1.share1234567890ab.SecretPart',
+      shareUrl: 'https://sync.example/api/v1/app/#share=cjsh1.share1234567890ab.SecretPart',
+    }
+    vi.spyOn(cloudSync, 'listCloudShareLinks')
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{
+        id: createdShare.id,
+        label: createdShare.label,
+        createdAt: createdShare.createdAt,
+        expiresAt: createdShare.expiresAt,
+        status: 'active',
+      }])
+    const createSpy = vi.spyOn(cloudSync, 'createCloudShareLink').mockResolvedValue(createdShare)
+    const revokeSpy = vi.spyOn(cloudSync, 'revokeCloudShareLink').mockResolvedValue(undefined)
+
+    render(<SettingsPage />)
+    const shareToggle = screen.getByRole('button', { name: /限时分享/ })
+    fireEvent.click(shareToggle)
+
+    await waitFor(() => expect(cloudSync.listCloudShareLinks).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: '3 天' }))
+    fireEvent.change(screen.getByPlaceholderText(/复诊给主治医生查看/), { target: { value: '给主治医生' } })
+    fireEvent.click(screen.getByRole('button', { name: /生成 3 天分享链接/ }))
+
+    await waitFor(() => expect(createSpy).toHaveBeenCalledWith({ days: 3, label: '给主治医生' }))
+    expect(screen.getByDisplayValue('https://sync.example/api/v1/app/#share=cjsh1.share1234567890ab.SecretPart')).toBeInTheDocument()
+
+    const revokeButton = await screen.findByRole('button', { name: /撤销/ })
+    fireEvent.click(revokeButton)
+    await waitFor(() => expect(revokeSpy).toHaveBeenCalledWith('share1234567890ab'))
+    expect(screen.getByText('已撤销')).toBeInTheDocument()
+  })
+
+  it('does not render a local MRI 3D model import card in settings', () => {
+    render(<SettingsPage />)
+    expect(screen.queryByRole('button', { name: /核磁 3D 模型/ })).not.toBeInTheDocument()
+  })
 })

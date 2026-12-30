@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  createShareLink,
   entityBlobName,
   getSyncStatus,
   INLINE_PAYLOAD_MAX_BYTES,
+  isShareActive,
+  listShareLinks,
   prepareBatchDownloadUrls,
   prepareBatchUploadUrls,
   pullJournalChanges,
   pullSnapshotPage,
   pushChangeBatch,
+  revokeShareLink,
   sha256Hex,
+  verifyShareCode,
 } from '../dist/syncCore.js'
 
 function createMemoryStorage() {
@@ -297,4 +302,50 @@ test('supports mriModel entity push, pull, snapshot, and binary 3D blob signing'
   ])
   assert.equal(uploadBatch.items[`sha256:${sceneHex}`].exists, false)
   assert.match(uploadBatch.items[`sha256:${sceneHex}`].url, /write=1/)
+})
+
+test('share links lifecycle in Table Storage is isolated from journal/snapshot and enforces expiry & revocation', async () => {
+  const store = createMemoryStorage()
+
+  const created = await createShareLink(store.adapter, 3, '家人查看')
+  assert.equal(created.days, 3)
+  assert.equal(created.label, '家人查看')
+  assert.match(created.shareCode, /^cjsh1\.[0-9a-f]{16}\.[A-Za-z0-9_-]+$/)
+
+  // Must NOT pollute journal or snapshot queries
+  const snap = await pullSnapshotPage(store.adapter, { limit: 50, includePayload: true, includeDeleted: false })
+  assert.equal(snap.items.length, 0)
+  const pulled = await pullJournalChanges(store.adapter, { cursor: 0, limit: 50, compact: true, includePayload: true })
+  assert.equal(pulled.changes.length, 0)
+
+  // Verify valid code & active status within window
+  const ok = await verifyShareCode(store.adapter, created.shareCode)
+  assert.equal(ok.status, 'valid')
+  assert.equal(ok.share.id, created.id)
+  assert.equal(await isShareActive(store.adapter, created.id), true)
+
+  // Wrong secret -> invalid
+  const bad = await verifyShareCode(store.adapter, `${created.shareCode.slice(0, -4)}zzzz`)
+  assert.equal(bad.status, 'invalid')
+
+  // List reports active before revocation
+  const listBefore = await listShareLinks(store.adapter)
+  assert.equal(listBefore.length, 1)
+  assert.equal(listBefore[0].status, 'active')
+
+  // Simulate expired row -> verifyShareCode returns 'expired' and isShareActive is false
+  const expiredCreated = await createShareLink(store.adapter, 1, '已过期测试')
+  const expiredRow = store.rows.get(`share:${expiredCreated.id}`)
+  store.rows.set(`share:${expiredCreated.id}`, { ...expiredRow, expiresAt: '2020-01-01T00:00:00.000Z' })
+  assert.equal((await verifyShareCode(store.adapter, expiredCreated.shareCode)).status, 'expired')
+  assert.equal(await isShareActive(store.adapter, expiredCreated.id), false)
+
+  // Revoke active link -> immediately inactive and verifyShareCode returns 'revoked'
+  const revoked = await revokeShareLink(store.adapter, created.id)
+  assert.ok(revoked)
+  assert.equal(revoked.id, created.id)
+  assert.ok(revoked.revokedAt)
+  assert.equal(await isShareActive(store.adapter, created.id), false)
+  const verifyRevoked = await verifyShareCode(store.adapter, created.shareCode)
+  assert.equal(verifyRevoked.status, 'revoked')
 })

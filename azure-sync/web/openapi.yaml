@@ -38,6 +38,7 @@ info:
       - `POST /blobs/upload-batch`（批量存在性去重 + 批量签发上传描述符）
       - `POST /blobs/download-urls`（批量签发影像下载描述符，用于 DICOM 序列流式预取）
       - `POST /records/query`（服务端检查报告多维检索，供独立网页检索页使用）
+      - `POST /shares`、`GET /shares`、`POST /shares/{id}/revoke`、`POST /shares/redeem`（限时只读分享链接管理与兑换，支持按天数控制有效期）
     - **参考自托管存储路由**（仅当后端自行存盘并暴露 URL 时参考，可自由替换路径）：
       - `PUT /blobs/raw/{sha256}`、`GET /blobs/raw/{sha256}`、`GET /entities/raw/{blobKey}`
 
@@ -70,6 +71,8 @@ tags:
     description: 附件（影像/PDF/DICOM）内容寻址上传与下载协商（存储无关）
   - name: Records
     description: 服务端检查记录索引与筛选查询（可选）
+  - name: Shares
+    description: 限时只读分享链接管理与兑换（可选）
   - name: SelfHostedStorage
     description: 后端自存直出参考路由（Docker 单机版实现；第三方后端可改用任意自定义 URL 或 S3/R2/MinIO/OSS）
 
@@ -707,6 +710,190 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /shares:
+    get:
+      tags: [Shares]
+      summary: 列出已创建的限时分享链接（仅管理员）
+      description: 仅返回分享链接元数据（不含一次性明文分享码）。只读分享 Token 调用返回 `403`。
+      responses:
+        '200':
+          description: 分享链接列表（按创建时间倒序）。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [shares]
+                properties:
+                  shares:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ShareLinkRecord'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 只读分享会话无权管理分享链接。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      tags: [Shares]
+      summary: 创建限时只读分享链接（仅管理员）
+      description: 生成指定天数内有效的只读分享码（明文 `shareCode` 仅在创建响应中返回一次）。只读分享 Token 调用返回 `403`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [days]
+              properties:
+                days:
+                  type: integer
+                  minimum: 1
+                  maximum: 365
+                  default: 7
+                label:
+                  type: string
+                  maxLength: 80
+      responses:
+        '201':
+          description: 分享链接创建成功。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, label, days, createdAt, expiresAt, shareCode]
+                properties:
+                  id:
+                    type: string
+                  label:
+                    type: string
+                  days:
+                    type: integer
+                  createdAt:
+                    type: string
+                    format: date-time
+                  expiresAt:
+                    type: string
+                    format: date-time
+                  shareCode:
+                    type: string
+                    description: 一次性明文分享码（`cjsh1.<id>.<secret>`）。
+                  sharePath:
+                    type: string
+                    description: 相对分享路径（如 `/api/v1/app/#share=<shareCode>`）。
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 只读分享会话无权创建分享链接。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /shares/{id}/revoke:
+    post:
+      tags: [Shares]
+      summary: 撤销指定限时分享链接（仅管理员）
+      description: 立即吊销该分享链接；使用对应只读 Token 的会话在下一次请求时即被拒绝。
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 撤销成功。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, revokedAt]
+                properties:
+                  id:
+                    type: string
+                  revokedAt:
+                    type: string
+                    format: date-time
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 只读分享会话无权撤销分享链接。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /shares/redeem:
+    post:
+      tags: [Shares]
+      summary: 使用分享码兑换只读访问 Token（公开）
+      description: 无需账号密码，凭有效分享码换取限定有效期的只读 Bearer Token（仅允许拉取数据与查看附件，禁止任何写入操作）。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shareCode]
+              properties:
+                shareCode:
+                  type: string
+      responses:
+        '200':
+          description: 兑换成功，返回只读访问凭据。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, expiresIn, expiresAt, shareId, shareExpiresAt, readonly]
+                properties:
+                  token:
+                    type: string
+                  expiresIn:
+                    type: integer
+                    description: 本次签发 Token 有效期（秒）。
+                  expiresAt:
+                    type: string
+                    format: date-time
+                  readonly:
+                    type: boolean
+                    example: true
+                  shareId:
+                    type: string
+                  label:
+                    type: string
+                  username:
+                    type: string
+                  shareExpiresAt:
+                    type: string
+                    format: date-time
+                  capabilities:
+                    $ref: '#/components/schemas/Capabilities'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: 分享码无效。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '410':
+          description: 分享链接已过期或已被撤销。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -858,6 +1045,30 @@ components:
         mriModels:
           type: boolean
           description: 支持同步 `mriModel` 核磁 3D 模型实体与二进制模型资产按需下载。
+        shareLinks:
+          type: boolean
+          description: 支持按天数创建、列举、撤销与兑换只读限时分享链接（`/shares*`）。
+
+    ShareLinkRecord:
+      type: object
+      required: [id, label, createdAt, expiresAt, status]
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [active, expired, revoked]
 
     HealthResponse:
       type: object

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { TableClient, TransactionAction } from '@azure/data-tables'
 
 export const SYNC_KINDS = new Set(['event', 'chemotherapyTemplate', 'record', 'pin', 'reimbursementPlan', 'asset', 'mriModel'])
@@ -6,6 +6,11 @@ export const KEY_PATTERN = /^[a-zA-Z0-9:_-]{1,220}$/
 export const ASSET_ID_PATTERN = /^sha256:([a-f0-9]{64})$/
 export const MIME_TYPE_PATTERN = /^[a-zA-Z0-9.+-]{1,127}\/[a-zA-Z0-9.+-]{1,127}$/
 export const SNAPSHOT_CURSOR_PATTERN = /^entity:[a-f0-9]{64}$/
+export const SHARE_ID_PATTERN = /^[a-f0-9]{16}$/
+export const SHARE_CODE_PATTERN = /^cjsh1\.([a-f0-9]{16})\.([A-Za-z0-9_-]{24,128})$/
+export const MIN_SHARE_DAYS = 1
+export const MAX_SHARE_DAYS = 365
+export const MAX_SHARE_LABEL_LENGTH = 80
 export const MAX_JSON_BYTES = 2 * 1024 * 1024
 export const INLINE_PAYLOAD_MAX_BYTES = 64 * 1024
 export const INLINE_BATCH_MAX_BYTES = 1536 * 1024
@@ -27,6 +32,7 @@ export const SERVER_CAPABILITIES = {
   pushServerCursor: true,
   transferDescriptor: true,
   mriModels: true,
+  shareLinks: true,
 } as const
 
 export type TransferAuthMode = 'none' | 'bearer'
@@ -660,4 +666,149 @@ export async function prepareBatchUploadUrls(
   })
 
   return { items }
+}
+
+export type ShareLinkStatus = 'active' | 'expired' | 'revoked'
+
+export type ShareRow = {
+  partitionKey: string
+  rowKey: string
+  id: string
+  secretHash: string
+  label: string
+  createdAt: string
+  expiresAt: string
+  revokedAt?: string
+  etag?: string
+}
+
+export type ShareLinkSummary = {
+  id: string
+  label: string
+  createdAt: string
+  expiresAt: string
+  revokedAt?: string
+  status: ShareLinkStatus
+}
+
+export type ShareVerifyResult =
+  | { status: 'valid'; share: { id: string; label: string; createdAt: string; expiresAt: string } }
+  | { status: 'expired' }
+  | { status: 'revoked' }
+  | { status: 'invalid' }
+
+export async function createShareLink(storage: SyncStorageAdapter, days: number, label = '') {
+  const id = randomBytes(8).toString('hex')
+  const secret = randomBytes(24).toString('base64url')
+  const secretHash = sha256Hex(secret)
+  const now = Date.now()
+  const createdAt = new Date(now).toISOString()
+  const expiresAt = new Date(now + days * 24 * 60 * 60 * 1000).toISOString()
+  const cleanLabel = label.trim().slice(0, MAX_SHARE_LABEL_LENGTH)
+  const row: ShareRow = {
+    partitionKey: storage.partition,
+    rowKey: `share:${id}`,
+    id,
+    secretHash,
+    label: cleanLabel,
+    createdAt,
+    expiresAt,
+  }
+  await storage.tables.createEntity(row)
+  return {
+    id,
+    label: cleanLabel,
+    days,
+    createdAt,
+    expiresAt,
+    shareCode: `cjsh1.${id}.${secret}`,
+  }
+}
+
+export async function listShareLinks(storage: SyncStorageAdapter): Promise<ShareLinkSummary[]> {
+  const now = Date.now()
+  const entries = storage.tables.listEntities<ShareRow>({
+    queryOptions: {
+      filter: `PartitionKey eq '${storage.partition}' and RowKey ge 'share:' and RowKey lt 'share;'`,
+    },
+  })
+  const result: ShareLinkSummary[] = []
+  for await (const entity of entries) {
+    if (!entity.rowKey?.startsWith('share:')) continue
+    const id = String(entity.id ?? entity.rowKey.slice(6))
+    const label = String(entity.label ?? '')
+    const createdAt = String(entity.createdAt ?? '')
+    const expiresAt = String(entity.expiresAt ?? '')
+    const revokedAt = typeof entity.revokedAt === 'string' && entity.revokedAt ? entity.revokedAt : undefined
+    const status: ShareLinkStatus = revokedAt
+      ? 'revoked'
+      : Date.parse(expiresAt) <= now
+        ? 'expired'
+        : 'active'
+    result.push({
+      id,
+      label,
+      createdAt,
+      expiresAt,
+      ...(revokedAt ? { revokedAt } : {}),
+      status,
+    })
+  }
+  result.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  return result.slice(0, 200)
+}
+
+export async function revokeShareLink(storage: SyncStorageAdapter, id: string): Promise<{ id: string; revokedAt: string } | undefined> {
+  if (!SHARE_ID_PATTERN.test(id)) return undefined
+  const rowKey = `share:${id}`
+  const existing = await getEntityOrUndefined<ShareRow>(storage.tables, storage.partition, rowKey)
+  if (!existing) return undefined
+  const existingRevoked = typeof existing.revokedAt === 'string' && existing.revokedAt ? existing.revokedAt : undefined
+  if (existingRevoked) return { id, revokedAt: existingRevoked }
+  const revokedAt = new Date().toISOString()
+  const updated: ShareRow = {
+    partitionKey: storage.partition,
+    rowKey,
+    id: String(existing.id ?? id),
+    secretHash: String(existing.secretHash),
+    label: String(existing.label ?? ''),
+    createdAt: String(existing.createdAt),
+    expiresAt: String(existing.expiresAt),
+    revokedAt,
+  }
+  await storage.tables.submitTransaction([
+    ['update', updated, 'Replace', { etag: existing.etag }],
+  ])
+  return { id, revokedAt }
+}
+
+export async function verifyShareCode(storage: SyncStorageAdapter, shareCode: string): Promise<ShareVerifyResult> {
+  const match = SHARE_CODE_PATTERN.exec(shareCode.trim())
+  if (!match) return { status: 'invalid' }
+  const [, id, secret] = match
+  const row = await getEntityOrUndefined<ShareRow>(storage.tables, storage.partition, `share:${id}`)
+  if (!row || typeof row.secretHash !== 'string') return { status: 'invalid' }
+  const actualHash = Buffer.from(sha256Hex(secret), 'hex')
+  const expectedHash = Buffer.from(row.secretHash, 'hex')
+  if (actualHash.length !== expectedHash.length || !timingSafeEqual(actualHash, expectedHash)) {
+    return { status: 'invalid' }
+  }
+  if (typeof row.revokedAt === 'string' && row.revokedAt) return { status: 'revoked' }
+  if (Date.parse(String(row.expiresAt)) <= Date.now()) return { status: 'expired' }
+  return {
+    status: 'valid',
+    share: {
+      id: String(row.id ?? id),
+      label: String(row.label ?? ''),
+      createdAt: String(row.createdAt),
+      expiresAt: String(row.expiresAt),
+    },
+  }
+}
+
+export async function isShareActive(storage: SyncStorageAdapter, id: string): Promise<boolean> {
+  if (!SHARE_ID_PATTERN.test(id)) return false
+  const row = await getEntityOrUndefined<ShareRow>(storage.tables, storage.partition, `share:${id}`)
+  if (!row || (typeof row.revokedAt === 'string' && row.revokedAt)) return false
+  return Date.parse(String(row.expiresAt)) > Date.now()
 }

@@ -1,4 +1,4 @@
-import { Activity, AlertTriangle, CalendarDays, ChartNoAxesCombined, ClipboardList, Cloud, FileText, ListTree, Receipt, Settings } from 'lucide-react'
+import { Activity, AlertTriangle, CalendarDays, ChartNoAxesCombined, ClipboardList, Cloud, FileText, ListTree, Receipt, Settings, Share2 } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -16,7 +16,12 @@ import { TreatmentTimelinePage } from './pages/TreatmentTimelinePage'
 import { PrivacyPage } from './pages/PrivacyPage'
 import { addHarmonyEventListener, getHarmonyBridge, isHarmonyPlatform } from './platform/harmonyBridge'
 import { LocaleSetup } from './components/LocaleSetup'
-import { getBrowserCloudProfile } from './services/browserCloudProfile'
+import {
+  exitBrowserShareMode,
+  getBrowserCloudProfile,
+  isBrowserShareExpired,
+  subscribeBrowserShareInvalidation,
+} from './services/browserCloudProfile'
 import { installMobileKeyboardTracking } from './utils/mobileKeyboard'
 import { APP_VERSION_LABEL, APP_VERSION_SHORT } from './version'
 
@@ -44,8 +49,15 @@ function routePathname(route: string) {
   return route.split(/[?#]/, 1)[0]
 }
 
+function formatShareExpiry(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 function Navigation({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { preferences } = useApp()
+  const { preferences, readOnlyShare } = useApp()
   const location = useLocation()
   const activeIndex = Math.max(0, navIndex(location.pathname))
   const browserProfile = getBrowserCloudProfile()
@@ -70,9 +82,9 @@ function Navigation({ onNavigate }: { onNavigate: (path: string) => void }) {
           </NavLink>
         })}
       </div>
-      {browserProfile && <NavLink to="/settings" onClick={() => onNavigate('/settings')} className="nav-workspace-chip" title={`${browserProfile.username} · ${browserProfile.endpoint}`}>
-        <Cloud aria-hidden="true" />
-        <span><strong>{browserProfile.username}</strong><small>云端档案</small></span>
+      {browserProfile && <NavLink to="/settings" onClick={() => onNavigate('/settings')} className="nav-workspace-chip" title={readOnlyShare ? `只读分享 · 有效期至 ${formatShareExpiry(readOnlyShare.expiresAt)}` : `${browserProfile.username} · ${browserProfile.endpoint}`}>
+        {readOnlyShare ? <Share2 aria-hidden="true" /> : <Cloud aria-hidden="true" />}
+        <span><strong>{readOnlyShare ? (readOnlyShare.label || '只读分享') : browserProfile.username}</strong><small>{readOnlyShare ? '限时访问' : '云端档案'}</small></span>
       </NavLink>}
     </nav>
   )
@@ -93,15 +105,37 @@ function OcrBackgroundStatus() {
 }
 
 export default function App({ lanSyncPanel, onStartupReady }: { lanSyncPanel?: ReactNode; onStartupReady?: () => void }) {
-  const { ready, storageError, preferences, savePreferences } = useApp()
+  const { ready, storageError, preferences, savePreferences, readOnlyShare } = useApp()
   const location = useLocation()
   const navigate = useNavigate()
   const navigationType = useNavigationType()
   const [pageTransition, setPageTransition] = useState<{ target: string; direction: PageTransitionDirection } | null>(null)
+  const [shareInvalidReason, setShareInvalidReason] = useState<string | null>(() => (
+    readOnlyShare && isBrowserShareExpired() ? '该分享链接已超过有效期，无法继续访问。' : null
+  ))
+  const [clearingExpiredShare, setClearingExpiredShare] = useState(false)
   const currentRoute = `${location.pathname}${location.search}${location.hash}`
   const currentRouteRef = useRef(currentRoute)
   const routeTrailRef = useRef<string[]>([])
   const navigatingBackRef = useRef(false)
+
+  useEffect(() => {
+    if (!readOnlyShare) return
+    const checkExpiry = () => {
+      if (isBrowserShareExpired()) {
+        setShareInvalidReason('该分享链接已超过有效期，无法继续访问。')
+      }
+    }
+    checkExpiry()
+    const timer = window.setInterval(checkExpiry, 15_000)
+    const unsubscribe = subscribeBrowserShareInvalidation((reason) => {
+      setShareInvalidReason(reason || '该分享链接已过期或已被撤销。')
+    })
+    return () => {
+      window.clearInterval(timer)
+      unsubscribe()
+    }
+  }, [readOnlyShare])
 
   useEffect(() => {
     if (!ready && !storageError) return
@@ -201,10 +235,30 @@ export default function App({ lanSyncPanel, onStartupReady }: { lanSyncPanel?: R
       <button className="button primary" onClick={() => window.location.reload()}>重新打开</button>
     </div>
   )
+  if (shareInvalidReason) return (
+    <div className="loading-screen storage-error-screen share-expired-screen" role="alert">
+      <AlertTriangle />
+      <div>
+        <strong>分享访问已结束</strong>
+        <p>{shareInvalidReason}</p>
+      </div>
+      <button
+        type="button"
+        className="button primary"
+        disabled={clearingExpiredShare}
+        onClick={() => {
+          setClearingExpiredShare(true)
+          void exitBrowserShareMode()
+        }}
+      >
+        {clearingExpiredShare ? '正在清除临时缓存…' : '清除缓存并退出'}
+      </button>
+    </div>
+  )
   if (!ready) return <div className="startup-wait-screen" role="status" aria-label="正在读取本地病程记录"><p>放化疗只是一时<br />愿康复如期而至</p></div>
-  if (!preferences.locale.setupCompleted) return <LocaleSetup initialValue={preferences.locale} onComplete={async (locale) => savePreferences({ ...preferences, locale })} />
+  if (!preferences.locale.setupCompleted && !readOnlyShare) return <LocaleSetup initialValue={preferences.locale} onComplete={async (locale) => savePreferences({ ...preferences, locale })} />
   return (
-    <div className="app-shell">
+    <div className={`app-shell${readOnlyShare ? ' share-readonly-mode' : ''}`}>
       <a className="skip-link" href="#main-content">{preferences.locale.language === 'en' ? 'Skip to main content' : preferences.locale.language === 'zh-TW' ? '跳到主要內容' : '跳到主要内容'}</a>
       <Navigation onNavigate={preparePageTransition} />
       <main id="main-content" className="app-main">
@@ -220,7 +274,7 @@ export default function App({ lanSyncPanel, onStartupReady }: { lanSyncPanel?: R
             <Route path="/timeline" element={<TreatmentTimelinePage />} />
             <Route path="/chemotherapy-templates" element={<ChemotherapyTemplatesPage />} />
             <Route path="/records" element={<RecordsPage />} />
-            <Route path="/import" element={<ImportPage />} />
+            <Route path="/import" element={readOnlyShare ? <Navigate to="/records" replace /> : <ImportPage />} />
             <Route path="/reimbursement" element={<ReimbursementPage />} />
             <Route path="/charts" element={<ChartsPage />} />
             <Route path="/settings" element={<SettingsPage lanSyncManagedGlobally={Boolean(lanSyncPanel || getBrowserCloudProfile())} />} />
@@ -228,11 +282,11 @@ export default function App({ lanSyncPanel, onStartupReady }: { lanSyncPanel?: R
             <Route path="*" element={<Navigate to="/calendar" replace />} />
           </Routes>
         </div>
-        {lanSyncPanel && <div className={`global-lan-panel${location.pathname === '/settings' && !preferences.cloudSyncEnabled ? '' : ' hidden'}`}>
+        {lanSyncPanel && !readOnlyShare && <div className={`global-lan-panel${location.pathname === '/settings' && !preferences.cloudSyncEnabled ? '' : ' hidden'}`}>
           {lanSyncPanel}
         </div>}
       </main>
-      <OcrBackgroundStatus />
+      {!readOnlyShare && <OcrBackgroundStatus />}
     </div>
   )
 }

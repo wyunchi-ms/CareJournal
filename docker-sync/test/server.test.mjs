@@ -417,3 +417,159 @@ test('advertises mriModels capability and syncs mriModel metadata + gzip/glb bin
     await srv.close(true)
   }
 })
+
+test('time-limited read-only share links: create, list, redeem, enforce read-only 403, and revoke immediately', async () => {
+  const srv = await startTestServer()
+  try {
+    const health = await (await fetch(`${srv.baseUrl}/api/v1/health`)).json()
+    assert.equal(health.capabilities.shareLinks, true)
+
+    const { token: ownerToken } = await login(srv.baseUrl)
+    const ownerHeaders = { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' }
+
+    // Seed one record so guest has data to read
+    const seedRes = await fetch(`${srv.baseUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({
+        deviceId: 'owner-dev',
+        lastCursor: 0,
+        changes: [{
+          opId: 'op-share-seed-1',
+          kind: 'record',
+          id: 'rec-shared-1',
+          updatedAt: '2026-08-10T09:00:00.000Z',
+          payload: { id: 'rec-shared-1', sampleDate: '2026-08-10', reportType: '血常规', hospital: '协和医院', images: [], indicators: [] },
+        }],
+      }),
+    })
+    assert.equal(seedRes.status, 200)
+
+    // Invalid days rejected
+    const badDays = await fetch(`${srv.baseUrl}/api/v1/shares`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({ days: 0 }),
+    })
+    assert.equal(badDays.status, 400)
+
+    const tooManyDays = await fetch(`${srv.baseUrl}/api/v1/shares`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({ days: 400 }),
+    })
+    assert.equal(tooManyDays.status, 400)
+
+    // Create a 3-day share link
+    const createRes = await fetch(`${srv.baseUrl}/api/v1/shares`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({ days: 3, label: '给主治医生复查' }),
+    })
+    assert.equal(createRes.status, 201)
+    const created = await createRes.json()
+    assert.equal(created.days, 3)
+    assert.equal(created.label, '给主治医生复查')
+    assert.match(created.shareCode, /^cjsh1\.[0-9a-f]{16}\.[A-Za-z0-9_-]+$/)
+    assert.ok(created.sharePath.includes('#share='))
+
+    // List share links never leaks secret/code
+    const listRes = await fetch(`${srv.baseUrl}/api/v1/shares`, { headers: { authorization: `Bearer ${ownerToken}` } })
+    assert.equal(listRes.status, 200)
+    const listed = await listRes.json()
+    assert.equal(listed.shares.length, 1)
+    assert.equal(listed.shares[0].id, created.id)
+    assert.equal(listed.shares[0].status, 'active')
+    assert.equal('shareCode' in listed.shares[0], false)
+    assert.equal('secretHash' in listed.shares[0], false)
+
+    // Wrong code -> 401
+    const wrongCode = await fetch(`${srv.baseUrl}/api/v1/shares/redeem`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ shareCode: `${created.shareCode.slice(0, -4)}AAAA` }),
+    })
+    assert.equal(wrongCode.status, 401)
+
+    // Redeem valid share code -> read-only share token
+    const redeemRes = await fetch(`${srv.baseUrl}/api/v1/shares/redeem`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ shareCode: created.shareCode }),
+    })
+    assert.equal(redeemRes.status, 200)
+    const redeemed = await redeemRes.json()
+    assert.equal(redeemed.readonly, true)
+    assert.equal(redeemed.shareId, created.id)
+    assert.equal(redeemed.label, '给主治医生复查')
+    assert.ok(redeemed.token)
+
+    const shareHeaders = { authorization: `Bearer ${redeemed.token}`, 'content-type': 'application/json' }
+
+    // Guest can read status, sync journal, and snapshot
+    const guestStatus = await fetch(`${srv.baseUrl}/api/v1/sync/status?cursor=0`, { headers: shareHeaders })
+    assert.equal(guestStatus.status, 200)
+    assert.equal((await guestStatus.json()).serverCursor, 1)
+
+    const guestSnap = await fetch(`${srv.baseUrl}/api/v1/sync/snapshot?limit=10&includePayload=true`, { headers: shareHeaders })
+    assert.equal(guestSnap.status, 200)
+    const guestSnapJson = await guestSnap.json()
+    assert.equal(guestSnapJson.items.length, 1)
+    assert.equal(guestSnapJson.items[0].id, 'rec-shared-1')
+
+    // Guest CANNOT write or manage shares (all 403)
+    const guestPush = await fetch(`${srv.baseUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: shareHeaders,
+      body: JSON.stringify({ deviceId: 'guest', lastCursor: 1, changes: [] }),
+    })
+    assert.equal(guestPush.status, 403)
+
+    const guestBlobUpload = await fetch(`${srv.baseUrl}/api/v1/blobs/upload`, {
+      method: 'POST',
+      headers: shareHeaders,
+      body: JSON.stringify({ assetId: `sha256:${'a'.repeat(64)}`, mimeType: 'image/png' }),
+    })
+    assert.equal(guestBlobUpload.status, 403)
+
+    const guestCreateShare = await fetch(`${srv.baseUrl}/api/v1/shares`, {
+      method: 'POST',
+      headers: shareHeaders,
+      body: JSON.stringify({ days: 7 }),
+    })
+    assert.equal(guestCreateShare.status, 403)
+
+    const guestListShares = await fetch(`${srv.baseUrl}/api/v1/shares`, { headers: shareHeaders })
+    assert.equal(guestListShares.status, 403)
+
+    const guestRevokeShare = await fetch(`${srv.baseUrl}/api/v1/shares/${created.id}/revoke`, {
+      method: 'POST',
+      headers: shareHeaders,
+    })
+    assert.equal(guestRevokeShare.status, 403)
+
+    // Owner revokes share link -> immediate invalidation
+    const revokeRes = await fetch(`${srv.baseUrl}/api/v1/shares/${created.id}/revoke`, {
+      method: 'POST',
+      headers: ownerHeaders,
+    })
+    assert.equal(revokeRes.status, 200)
+    const revoked = await revokeRes.json()
+    assert.equal(revoked.id, created.id)
+    assert.ok(revoked.revokedAt)
+
+    // Existing share token is immediately rejected
+    const afterRevoke = await fetch(`${srv.baseUrl}/api/v1/sync/status?cursor=0`, { headers: shareHeaders })
+    assert.equal(afterRevoke.status, 401)
+
+    // Re-redeeming revoked share code returns 410 Gone
+    const redeemRevoked = await fetch(`${srv.baseUrl}/api/v1/shares/redeem`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ shareCode: created.shareCode }),
+    })
+    assert.equal(redeemRevoked.status, 410)
+  } finally {
+    await srv.close(true)
+  }
+})

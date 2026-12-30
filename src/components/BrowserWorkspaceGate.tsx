@@ -1,9 +1,14 @@
-import { Activity, Cloud, Database, LogIn } from 'lucide-react'
+import { Activity, AlertTriangle, Cloud, Database, LogIn, Share2 } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
   browserProfiles,
+  clearActiveShareSession,
   normalizeBrowserProfile,
   openBrowserProfile,
+  openBrowserShareProfile,
+  parseShareLinkFromLocation,
+  readActiveShareSession,
+  redeemBrowserShare,
   rememberBrowserProfile,
   verifyBrowserCloud,
   type BrowserCloudProfile,
@@ -24,15 +29,57 @@ export function BrowserWorkspaceGate({ children }: { children: (onStartupReady: 
   const [appReady, setAppReady] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [shareError, setShareError] = useState('')
   const markAppReady = useCallback(() => setAppReady(true), [])
 
   useEffect(() => {
     let active = true
-    void readRememberedBrowserProfile().then(async (profile) => {
+    void (async () => {
+      let fromUrl: ReturnType<typeof parseShareLinkFromLocation>
+      try {
+        fromUrl = parseShareLinkFromLocation(window.location)
+      } catch (reason) {
+        clearActiveShareSession()
+        window.history.replaceState(null, '', window.location.pathname)
+        if (active) {
+          setShareError(reason instanceof Error ? reason.message : '分享链接中的服务器地址无效')
+        }
+        return
+      }
+      const fromSession = !fromUrl ? readActiveShareSession() : undefined
+      const candidate = fromUrl ?? (fromSession ? { endpoint: fromSession.endpoint, shareCode: fromSession.shareCode } : undefined)
+
+      if (candidate) {
+        try {
+          const redeemed = await redeemBrowserShare(candidate.endpoint, candidate.shareCode)
+          if (!active) return
+          await openBrowserShareProfile(candidate.endpoint, candidate.shareCode, redeemed)
+          if (!active) return
+          const targetRoute = fromUrl?.targetRoute && fromUrl.targetRoute !== '/' ? fromUrl.targetRoute : '/records'
+          if (fromUrl || window.location.search.includes('share=') || window.location.hash.includes('share=')) {
+            window.history.replaceState(null, '', `${window.location.pathname}#${targetRoute}`)
+          } else if (!window.location.hash) {
+            window.history.replaceState(null, '', '#/records')
+          }
+          setOpened(true)
+          return
+        } catch (reason) {
+          clearActiveShareSession()
+          if (fromUrl) {
+            window.history.replaceState(null, '', window.location.pathname)
+          }
+          if (active) {
+            setShareError(reason instanceof Error ? reason.message : '此分享链接已过期或无效')
+          }
+          return
+        }
+      }
+
+      const profile = await readRememberedBrowserProfile().catch(() => undefined)
       if (!active || !profile) return
       await openBrowserProfile(profile, undefined, true)
       if (active) setOpened(true)
-    }).catch(() => undefined).finally(() => {
+    })().catch(() => undefined).finally(() => {
       if (active) setRestoring(false)
     })
     return () => { active = false }
@@ -73,7 +120,25 @@ export function BrowserWorkspaceGate({ children }: { children: (onStartupReady: 
   function renderWorkspace() {
     if (opened) return children(markAppReady)
     if (restoring) return null
-    return renderLogin()
+    return shareError ? renderShareError() : renderLogin()
+  }
+
+  function renderShareError() {
+    return <main className="browser-entry">
+      <div className="browser-entry-intro">
+        <div className="brand"><span className="brand-mark"><Activity aria-hidden="true" /></span><span><strong>病程记</strong><small>CareJournal · {APP_VERSION_LABEL}</small></span></div>
+        <h1>分享链接无法访问</h1>
+        <p>该链接已超过设定的访问期限，或已被分享者提前撤销。</p>
+      </div>
+      <section className="card browser-entry-card" aria-labelledby="share-error-title">
+        <div className="section-heading"><h2 id="share-error-title"><Share2 aria-hidden="true" />只读分享校验未通过</h2></div>
+        <p className="connection-status failed" role="alert"><AlertTriangle aria-hidden="true" />{shareError}</p>
+        <p className="muted-text">如需继续查看，请联系分享者生成新的限时分享链接。</p>
+        <div className="form-actions">
+          <button type="button" className="button secondary" onClick={() => setShareError('')}>使用个人账号登录</button>
+        </div>
+      </section>
+    </main>
   }
 
   function renderLogin() {

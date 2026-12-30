@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createWriteStream, mkdirSync } from 'node:fs'
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -19,6 +19,11 @@ export const INLINE_BATCH_MAX_BYTES = 1536 * 1024
 export const MAX_PUSH_BATCH = 100
 export const MAX_BATCH_DOWNLOAD_ASSETS = 250
 export const MAX_BATCH_UPLOAD_ASSETS = 100
+export const SHARE_ID_PATTERN = /^[a-f0-9]{16}$/
+export const SHARE_CODE_PATTERN = /^cjsh1\.([a-f0-9]{16})\.([A-Za-z0-9_-]{24,128})$/
+export const MIN_SHARE_DAYS = 1
+export const MAX_SHARE_DAYS = 365
+export const MAX_SHARE_LABEL_LENGTH = 80
 
 export const SERVER_CAPABILITIES = {
   inlinePayload: true,
@@ -31,6 +36,7 @@ export const SERVER_CAPABILITIES = {
   pushServerCursor: true,
   transferDescriptor: true,
   mriModels: true,
+  shareLinks: true,
 } as const
 
 export type TransferAuthMode = 'none' | 'bearer'
@@ -70,6 +76,32 @@ export type BlobMeta = {
   mimeType: string
   createdAt: string
 }
+
+export type ShareLinkStatus = 'active' | 'expired' | 'revoked'
+
+export type ShareLinkSummary = {
+  id: string
+  label: string
+  createdAt: string
+  expiresAt: string
+  revokedAt?: string
+  status: ShareLinkStatus
+}
+
+export type CreatedShareLink = {
+  id: string
+  label: string
+  days: number
+  createdAt: string
+  expiresAt: string
+  shareCode: string
+}
+
+export type ShareVerifyResult =
+  | { status: 'valid'; share: { id: string; label: string; createdAt: string; expiresAt: string } }
+  | { status: 'expired' }
+  | { status: 'revoked' }
+  | { status: 'invalid' }
 
 export class DigestMismatchError extends Error {
   constructor(message: string) {
@@ -228,6 +260,18 @@ export class DataStore {
 
       CREATE INDEX IF NOT EXISTS idx_record_index_sort_key
         ON record_index (sort_key);
+
+      CREATE TABLE IF NOT EXISTS share_links (
+        id TEXT PRIMARY KEY,
+        secret_hash TEXT NOT NULL,
+        label TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_share_links_created_at
+        ON share_links (created_at DESC);
     `)
   }
 
@@ -835,5 +879,115 @@ export class DataStore {
     }
 
     return { records, nextCursor: null }
+  }
+
+  createShareLink(days: number, label = ''): CreatedShareLink {
+    const id = randomBytes(8).toString('hex')
+    const secret = randomBytes(24).toString('base64url')
+    const secretHash = sha256Hex(secret)
+    const now = Date.now()
+    const createdAt = new Date(now).toISOString()
+    const expiresAt = new Date(now + days * 24 * 60 * 60 * 1000).toISOString()
+    const cleanLabel = label.trim().slice(0, MAX_SHARE_LABEL_LENGTH)
+    this.db.prepare(`
+      INSERT INTO share_links (id, secret_hash, label, created_at, expires_at, revoked_at)
+      VALUES (?, ?, ?, ?, ?, NULL)
+    `).run(id, secretHash, cleanLabel, createdAt, expiresAt)
+    return {
+      id,
+      label: cleanLabel,
+      days,
+      createdAt,
+      expiresAt,
+      shareCode: `cjsh1.${id}.${secret}`,
+    }
+  }
+
+  listShareLinks(): ShareLinkSummary[] {
+    const now = Date.now()
+    const rows = this.db.prepare(`
+      SELECT id, label, created_at, expires_at, revoked_at
+      FROM share_links
+      ORDER BY created_at DESC
+      LIMIT 200
+    `).all() as Array<{
+      id: string
+      label: string
+      created_at: string
+      expires_at: string
+      revoked_at: string | null
+    }>
+    return rows.map((row) => {
+      const status: ShareLinkStatus = row.revoked_at
+        ? 'revoked'
+        : Date.parse(row.expires_at) <= now
+          ? 'expired'
+          : 'active'
+      return {
+        id: row.id,
+        label: row.label,
+        createdAt: row.created_at,
+        expiresAt: row.expires_at,
+        ...(row.revoked_at ? { revokedAt: row.revoked_at } : {}),
+        status,
+      }
+    })
+  }
+
+  revokeShareLink(id: string): { id: string; revokedAt: string } | undefined {
+    if (!SHARE_ID_PATTERN.test(id)) return undefined
+    const existing = this.db.prepare('SELECT id, revoked_at FROM share_links WHERE id = ?').get(id) as
+      | { id: string; revoked_at: string | null }
+      | undefined
+    if (!existing) return undefined
+    const revokedAt = existing.revoked_at ?? new Date().toISOString()
+    if (!existing.revoked_at) {
+      this.db.prepare('UPDATE share_links SET revoked_at = ? WHERE id = ?').run(revokedAt, id)
+    }
+    return { id, revokedAt }
+  }
+
+  verifyShareCode(shareCode: string): ShareVerifyResult {
+    const match = SHARE_CODE_PATTERN.exec(shareCode.trim())
+    if (!match) return { status: 'invalid' }
+    const [, id, secret] = match
+    const row = this.db.prepare(`
+      SELECT id, secret_hash, label, created_at, expires_at, revoked_at
+      FROM share_links
+      WHERE id = ?
+    `).get(id) as {
+      id: string
+      secret_hash: string
+      label: string
+      created_at: string
+      expires_at: string
+      revoked_at: string | null
+    } | undefined
+    if (!row) return { status: 'invalid' }
+    const actualHash = Buffer.from(sha256Hex(secret), 'hex')
+    const expectedHash = Buffer.from(row.secret_hash, 'hex')
+    if (actualHash.length !== expectedHash.length || !timingSafeEqual(actualHash, expectedHash)) {
+      return { status: 'invalid' }
+    }
+    if (row.revoked_at) return { status: 'revoked' }
+    if (Date.parse(row.expires_at) <= Date.now()) return { status: 'expired' }
+    return {
+      status: 'valid',
+      share: {
+        id: row.id,
+        label: row.label,
+        createdAt: row.created_at,
+        expiresAt: row.expires_at,
+      },
+    }
+  }
+
+  isShareActive(id: string): boolean {
+    if (!SHARE_ID_PATTERN.test(id)) return false
+    const row = this.db.prepare('SELECT expires_at, revoked_at FROM share_links WHERE id = ?').get(id) as
+      | { expires_at: string; revoked_at: string | null }
+      | undefined
+    if (!row || row.revoked_at) return false
+    return Date.parse(row.expires_at) > Date.now()
   }
 }

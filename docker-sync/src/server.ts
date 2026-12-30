@@ -15,9 +15,13 @@ import {
   MAX_BATCH_DOWNLOAD_ASSETS,
   MAX_BATCH_UPLOAD_ASSETS,
   MAX_PUSH_BATCH,
+  MAX_SHARE_DAYS,
+  MAX_SHARE_LABEL_LENGTH,
   MIME_TYPE_PATTERN,
+  MIN_SHARE_DAYS,
   SERVER_CAPABILITIES,
   SHA256_PATTERN,
+  SHARE_ID_PATTERN,
   SNAPSHOT_CURSOR_PATTERN,
   SYNC_KINDS,
   type EntityReadDescriptor,
@@ -109,30 +113,44 @@ export function createSyncServer(config: ServerConfig, store: DataStore): Server
     return timingSafeEqual(actualHash, expectedPasswordHash)
   }
 
-  function signToken(payload: { sub: string; exp: number }): string {
+  function signToken(payload: { sub: string; exp: number; role?: 'owner' | 'share'; sid?: string }): string {
     const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
     const signature = createHmac('sha256', config.jwtSecret).update(encoded).digest('base64url')
     return `${encoded}.${signature}`
   }
 
-  function verifyBearerToken(request: IncomingMessage): boolean {
+  function authenticateBearer(request: IncomingMessage): { role: 'owner' } | { role: 'share'; shareId: string } | null {
     const authorization = request.headers.authorization ?? ''
-    if (!authorization.startsWith('Bearer ')) return false
+    if (!authorization.startsWith('Bearer ')) return null
     const [encoded, suppliedSignature] = authorization.slice(7).split('.')
-    if (!encoded || !suppliedSignature) return false
+    if (!encoded || !suppliedSignature) return null
     const expected = createHmac('sha256', config.jwtSecret).update(encoded).digest()
     let actual: Buffer
     try {
       actual = Buffer.from(suppliedSignature, 'base64url')
     } catch {
-      return false
+      return null
     }
-    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return false
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null
     try {
-      const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as { sub?: string; exp?: number }
-      return payload.sub === config.username && Number(payload.exp) > Date.now() / 1000
+      const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+        sub?: string
+        exp?: number
+        role?: string
+        sid?: string
+      }
+      if (payload.sub !== config.username || Number(payload.exp) <= Date.now() / 1000) return null
+      if (payload.role === 'share') {
+        if (typeof payload.sid !== 'string' || !SHARE_ID_PATTERN.test(payload.sid)) return null
+        if (!store.isShareActive(payload.sid)) return null
+        return { role: 'share', shareId: payload.sid }
+      }
+      if (payload.role === undefined || payload.role === 'owner') {
+        return { role: 'owner' }
+      }
+      return null
     } catch {
-      return false
+      return null
     }
   }
 
@@ -161,7 +179,11 @@ export function createSyncServer(config: ServerConfig, store: DataStore): Server
   }
 
   function isAuthorizedForRawTransfer(request: IncomingMessage, method: 'GET' | 'PUT', pathname: string, searchParams: URLSearchParams) {
-    return verifyBearerToken(request) || verifySignedPath(method, pathname, searchParams)
+    const auth = authenticateBearer(request)
+    if (method === 'PUT') {
+      return auth?.role === 'owner' || verifySignedPath(method, pathname, searchParams)
+    }
+    return auth !== null || verifySignedPath(method, pathname, searchParams)
   }
 
   function buildTransferUrl({ method, path, request }: TransferUrlOptions): {
@@ -447,6 +469,57 @@ export function createSyncServer(config: ServerConfig, store: DataStore): Server
     })
   }
 
+  async function handleShareRedeem(request: IncomingMessage, response: ServerResponse) {
+    const remote = clientIp(request)
+    const now = Date.now()
+    const state = failedLogins.get(remote)
+    if (state && state.blockedUntil > now) {
+      sendJson(request, response, 429, { error: '访问尝试过多，请稍后再试' })
+      return
+    }
+    const body = await readJsonBody<{ shareCode?: unknown; code?: unknown }>(request)
+    const rawCode = typeof body.shareCode === 'string'
+      ? body.shareCode
+      : typeof body.code === 'string'
+        ? body.code
+        : ''
+    const verified = store.verifyShareCode(rawCode)
+    if (verified.status === 'invalid') {
+      const next = { count: (state?.count ?? 0) + 1, blockedUntil: state?.blockedUntil ?? 0 }
+      if (next.count >= config.loginMaxAttempts) {
+        next.count = 0
+        next.blockedUntil = now + config.loginBlockMinutes * 60 * 1000
+      }
+      failedLogins.set(remote, next)
+      sendJson(request, response, 401, { error: '分享链接无效' })
+      return
+    }
+    if (verified.status === 'revoked') {
+      sendJson(request, response, 410, { error: '此分享链接已被分享者撤销' })
+      return
+    }
+    if (verified.status === 'expired') {
+      sendJson(request, response, 410, { error: '此分享链接已过期' })
+      return
+    }
+    failedLogins.delete(remote)
+    const nowSec = Math.floor(now / 1000)
+    const shareExpSec = Math.floor(Date.parse(verified.share.expiresAt) / 1000)
+    const exp = Math.min(shareExpSec, nowSec + config.tokenHours * 3600)
+    const expiresIn = Math.max(1, exp - nowSec)
+    sendJson(request, response, 200, {
+      token: signToken({ sub: config.username, role: 'share', sid: verified.share.id, exp }),
+      expiresIn,
+      expiresAt: new Date(exp * 1000).toISOString(),
+      shareId: verified.share.id,
+      shareExpiresAt: verified.share.expiresAt,
+      label: verified.share.label,
+      readonly: true,
+      username: config.username,
+      capabilities: SERVER_CAPABILITIES,
+    })
+  }
+
   async function handleRequest(request: IncomingMessage, response: ServerResponse) {
     const method = (request.method || 'GET').toUpperCase()
     if (method === 'OPTIONS') {
@@ -500,6 +573,10 @@ export function createSyncServer(config: ServerConfig, store: DataStore): Server
       await handleLogin(request, response)
       return
     }
+    if (method === 'POST' && subPath === 'shares/redeem') {
+      await handleShareRedeem(request, response)
+      return
+    }
 
     // Raw self-hosted storage endpoints accept EITHER signed query URLs OR Bearer tokens.
     const rawBlobMatch = /^blobs\/raw\/([a-f0-9]{64})$/.exec(subPath)
@@ -520,8 +597,61 @@ export function createSyncServer(config: ServerConfig, store: DataStore): Server
     }
 
     // All standard protocol endpoints below require a valid Bearer token.
-    if (!verifyBearerToken(request)) {
+    const auth = authenticateBearer(request)
+    if (!auth) {
       sendJson(request, response, 401, { error: '请先登录云同步服务器' })
+      return
+    }
+
+    if (method === 'GET' && subPath === 'shares') {
+      if (auth.role !== 'owner') {
+        sendJson(request, response, 403, { error: '只读分享链接无权管理分享设置' })
+        return
+      }
+      sendJson(request, response, 200, { shares: store.listShareLinks() })
+      return
+    }
+
+    if (method === 'POST' && subPath === 'shares') {
+      if (auth.role !== 'owner') {
+        sendJson(request, response, 403, { error: '只读分享链接无权创建新的分享链接' })
+        return
+      }
+      const body = await readJsonBody<{ days?: unknown; label?: unknown }>(request)
+      const days = typeof body.days === 'number' ? body.days : Number(body.days)
+      if (!Number.isInteger(days) || days < MIN_SHARE_DAYS || days > MAX_SHARE_DAYS) {
+        sendJson(request, response, 400, { error: `有效天数需为 ${MIN_SHARE_DAYS}~${MAX_SHARE_DAYS} 之间的整数` })
+        return
+      }
+      if (body.label !== undefined && typeof body.label !== 'string') {
+        sendJson(request, response, 400, { error: '分享备注必须为文本' })
+        return
+      }
+      const label = typeof body.label === 'string' ? body.label.trim() : ''
+      if (label.length > MAX_SHARE_LABEL_LENGTH) {
+        sendJson(request, response, 400, { error: `分享备注最多 ${MAX_SHARE_LABEL_LENGTH} 个字符` })
+        return
+      }
+      const created = store.createShareLink(days, label)
+      sendJson(request, response, 201, {
+        ...created,
+        sharePath: `/api/v1/app/#share=${encodeURIComponent(created.shareCode)}`,
+      })
+      return
+    }
+
+    const revokeShareMatch = /^shares\/([a-f0-9]{16})\/revoke$/.exec(subPath)
+    if (revokeShareMatch && method === 'POST') {
+      if (auth.role !== 'owner') {
+        sendJson(request, response, 403, { error: '只读分享链接无权撤销分享' })
+        return
+      }
+      const revoked = store.revokeShareLink(revokeShareMatch[1])
+      if (!revoked) {
+        sendJson(request, response, 404, { error: '未找到该分享链接' })
+        return
+      }
+      sendJson(request, response, 200, revoked)
       return
     }
 
@@ -587,6 +717,10 @@ export function createSyncServer(config: ServerConfig, store: DataStore): Server
     }
 
     if (method === 'POST' && subPath === 'sync') {
+      if (auth.role !== 'owner') {
+        sendJson(request, response, 403, { error: '只读分享链接无权修改云端数据' })
+        return
+      }
       const body = await readJsonBody<{ deviceId?: unknown; changes?: unknown; lastCursor?: unknown }>(request)
       if (
         typeof body.deviceId !== 'string'
@@ -626,6 +760,10 @@ export function createSyncServer(config: ServerConfig, store: DataStore): Server
     }
 
     if (method === 'POST' && subPath === 'blobs/upload') {
+      if (auth.role !== 'owner') {
+        sendJson(request, response, 403, { error: '只读分享链接无权上传云端附件' })
+        return
+      }
       const body = await readJsonBody<{ assetId?: unknown; mimeType?: unknown }>(request)
       const assetId = typeof body.assetId === 'string' ? body.assetId : ''
       const mimeType = typeof body.mimeType === 'string' ? body.mimeType : ''
@@ -652,6 +790,10 @@ export function createSyncServer(config: ServerConfig, store: DataStore): Server
     }
 
     if (method === 'POST' && subPath === 'blobs/upload-batch') {
+      if (auth.role !== 'owner') {
+        sendJson(request, response, 403, { error: '只读分享链接无权上传云端附件' })
+        return
+      }
       const body = await readJsonBody<{ assets?: unknown }>(request)
       if (!Array.isArray(body.assets) || body.assets.length < 1 || body.assets.length > MAX_BATCH_UPLOAD_ASSETS) {
         sendJson(request, response, 400, { error: `批量上传预检每次需包含 1~${MAX_BATCH_UPLOAD_ASSETS} 个素材` })

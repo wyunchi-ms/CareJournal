@@ -1,9 +1,24 @@
 import { webcrypto } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { browserDatabaseName, browserProfiles, lockBrowserCloud, openBrowserProfile, rememberBrowserProfile, verifyBrowserCloud } from '../services/browserCloudProfile'
+import {
+  browserDatabaseName,
+  browserProfiles,
+  browserShareDatabaseName,
+  getBrowserShareMeta,
+  isBrowserShareMode,
+  lockBrowserCloud,
+  openBrowserProfile,
+  openBrowserShareProfile,
+  parseShareLinkFromLocation,
+  redeemBrowserShare,
+  rememberBrowserProfile,
+  resetBrowserCloudStateForTests,
+  verifyBrowserCloud,
+} from '../services/browserCloudProfile'
 import { clearRememberedBrowserLogin, readRememberedBrowserPassword, readRememberedBrowserProfile, saveRememberedBrowserLogin } from '../services/rememberedBrowserLogin'
 import { LocalRepository, repository } from '../db/repository'
 import {
+  buildShareLinkUrl,
   cacheAllReferencedDicom,
   clearCloudSessionCache,
   createCloudAssetSession,
@@ -14,6 +29,8 @@ import type { StoredImage } from '../types'
 
 afterEach(() => {
   localStorage.clear()
+  sessionStorage.clear()
+  resetBrowserCloudStateForTests()
   clearCloudSessionCache()
   vi.unstubAllGlobals()
 })
@@ -110,5 +127,95 @@ describe('browser cloud profiles', () => {
     expect((await readDicomBytes(second, createCloudAssetSession())).size).toBe(4)
     await repository.replaceKind('asset', [], { fromCloud: true })
     expect(await reopened.getDicomFile(second.assetId!)).toBeUndefined()
+  })
+
+  it('parses share links from hash, hash-route query, and search params, and always embeds endpoint in built URLs', () => {
+    const shareCode = 'cjsh1.0123456789abcdef.SecretTokenValue_1234'
+    expect(buildShareLinkUrl('https://sync.example/base/', shareCode)).toBe(
+      `https://sync.example/base/api/v1/app/#share=${encodeURIComponent(shareCode)}&endpoint=${encodeURIComponent('https://sync.example/base')}`,
+    )
+    expect(parseShareLinkFromLocation({
+      origin: 'https://sync.example',
+      search: '',
+      hash: `#share=${shareCode}`,
+    })).toEqual({ shareCode, endpoint: 'https://sync.example' })
+
+    expect(parseShareLinkFromLocation({
+      origin: 'https://portal.example',
+      search: '',
+      hash: `#share=${shareCode}&endpoint=${encodeURIComponent('https://custom-user-sync.example/base')}`,
+    })).toEqual({ shareCode, endpoint: 'https://custom-user-sync.example/base' })
+
+    expect(parseShareLinkFromLocation({
+      origin: 'https://static.example',
+      search: `?share=${shareCode}&endpoint=https%3A%2F%2Fsync.example`,
+      hash: '',
+    })).toEqual({ shareCode, endpoint: 'https://sync.example' })
+
+    expect(parseShareLinkFromLocation({
+      origin: 'https://sync.example',
+      search: '',
+      hash: '#/records',
+    })).toBeUndefined()
+  })
+
+  it('redeems share links into an isolated read-only database and never pushes outbox changes', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const shareCode = 'cjsh1.abcdef0123456789.ValidSecretValue_0001'
+    const shareExpiresAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString()
+    const pushSpy = vi.fn()
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/v1/shares/redeem')) {
+        return Response.json({
+          token: 'share-jwt-token',
+          expiresIn: 3600,
+          role: 'share',
+          shareId: 'abcdef0123456789',
+          label: '主治医生',
+          shareExpiresAt,
+          username: 'alice',
+          protocol: 1,
+        })
+      }
+      if (url.includes('/api/v1/sync') && init?.method === 'POST') {
+        pushSpy(url)
+        return Response.json({ error: 'forbidden' }, { status: 403 })
+      }
+      if (url.includes('/api/v1/sync/status')) {
+        return Response.json({ serverCursor: 2, hasChanges: true, behindCount: 2 })
+      }
+      if (url.includes('/api/v1/sync/snapshot')) {
+        return Response.json({ items: [], serverCursor: 2, nextCursor: null, hasMore: false })
+      }
+      if (url.includes('/api/v1/sync?')) {
+        return Response.json({ changes: [], serverCursor: 2, hasMore: false })
+      }
+      return new Response('not found', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const redeemed = await redeemBrowserShare('https://sync.example', shareCode)
+    expect(redeemed.shareId).toBe('abcdef0123456789')
+    expect(redeemed.label).toBe('主治医生')
+
+    const ownerDb = await browserDatabaseName({ endpoint: 'https://sync.example', username: 'owner' })
+    const shareDb = await browserShareDatabaseName('https://sync.example', redeemed.shareId)
+    expect(shareDb).not.toBe(ownerDb)
+    expect(shareDb.startsWith('carejournal-share-v1-')).toBe(true)
+
+    await openBrowserShareProfile('https://sync.example', shareCode, redeemed)
+    expect(isBrowserShareMode()).toBe(true)
+    expect(getBrowserShareMeta()?.label).toBe('主治医生')
+
+    // Even if local outbox somehow has a pending write, share mode strictly pulls and never POSTs /sync
+    await repository.setCloudSyncState({ cursor: 0, cloudMergeVersion: 3, bootstrapped: true, deviceId: 'share-test' })
+    await repository.setCloudSyncEnabled(true)
+    await repository.put('event', 'local-temp', { id: 'local-temp', title: 'should-not-push' })
+    await repository.setCloudSyncEnabled(false)
+
+    const synced = await synchronizeCloud()
+    expect(synced.sent).toBe(0)
+    expect(synced.cursor).toBe(2)
+    expect(pushSpy).not.toHaveBeenCalled()
   })
 })

@@ -1,6 +1,6 @@
 import { format, parseISO } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
-import { AlertTriangle, CheckCircle2, ChevronDown, FileImage, FileUp, RefreshCw, ScanLine, Search, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronDown, FileImage, FileUp, RefreshCw, Search, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type TouchEvent } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { CloudSyncProgressBar } from '../components/CloudSyncProgressBar'
@@ -40,7 +40,7 @@ const PULL_REFRESH_THRESHOLD = 52
 const PULL_REFRESH_MAX = 84
 
 export function RecordsPage() {
-  const { records, mriModels = [], deleteRecord, cloudSyncAvailable, cloudSync, syncCloudNow, clearCloudSyncError } = useApp()
+  const { records, mriModels = [], deleteRecord, cloudSyncAvailable, cloudSync, syncCloudNow, clearCloudSyncError, readOnlyShare } = useApp()
   const modelRecordIds = useMemo(() => {
     const ids = new Set<string>()
     for (const model of mriModels) {
@@ -183,8 +183,6 @@ export function RecordsPage() {
       .map(([label, count]) => ({ label, count }))
       .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
   }, [records])
-  const mriGroup = typeGroups.find((group) => group.label === '磁共振（MRI）')
-  const mriSelected = selectedTypes.length === 1 && selectedTypes[0] === mriGroup?.label
   const departments = useMemo(() => [...new Set(records.map((record) => record.department?.trim()).filter(Boolean))]
     .sort((a, b) => a!.localeCompare(b!, 'zh-CN')), [records])
   const advancedFilterCount = (fromDate || toDate ? 1 : 0) + (department ? 1 : 0) + (attachment ? 1 : 0)
@@ -300,17 +298,13 @@ export function RecordsPage() {
     {records.length > 0 && <section className="toolbar card compact records-toolbar">
       <div className="records-toolbar-main">
         <label className="search-box"><Search /><span className="sr-only">搜索记录</span><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索医院、报告或指标" /></label>
-        {(mriGroup || browser) && <div className="records-toolbar-shortcuts">
-          {mriGroup && <button type="button" className="button secondary records-mri-shortcut" aria-pressed={mriSelected} onClick={() => {
-            setSelectedTypes(mriSelected ? [] : [mriGroup.label])
-            if (!mriSelected) setSelectedHospitals([])
-          }}><ScanLine aria-hidden="true" />核磁影像 <small>{mriGroup.count} 份检查</small></button>}
-          {browser && <button type="button" className={`button secondary records-advanced-toggle${advancedOpen ? ' open' : ''}`} aria-expanded={advancedOpen} aria-pressed={advancedOpen || advancedFilterCount > 0} onClick={() => setAdvancedOpen((current) => !current)}>
+        {browser && <div className="records-toolbar-shortcuts">
+          <button type="button" className={`button secondary records-advanced-toggle${advancedOpen ? ' open' : ''}`} aria-expanded={advancedOpen} aria-pressed={advancedOpen || advancedFilterCount > 0} onClick={() => setAdvancedOpen((current) => !current)}>
             <SlidersHorizontal aria-hidden="true" />
             <span>更多筛选</span>
             {advancedFilterCount > 0 && <small className="records-advanced-count">{advancedFilterCount}</small>}
             <ChevronDown className="records-advanced-chevron" aria-hidden="true" />
-          </button>}
+          </button>
         </div>}
         <div className="records-toolbar-icons">
           <RecordFilterPicker
@@ -321,7 +315,7 @@ export function RecordsPage() {
             onTypesChange={setSelectedTypes}
             onHospitalsChange={setSelectedHospitals}
           />
-          <Link className="icon-button records-import-button" to="/import" aria-label="导入报告" title="导入报告"><FileUp /></Link>
+          {!readOnlyShare && <Link className="icon-button records-import-button" to="/import" aria-label="导入报告" title="导入报告"><FileUp /></Link>}
         </div>
       </div>
       {browser && advancedOpen && <div className="records-advanced-bar" role="region" aria-label="更多筛选条件">
@@ -367,11 +361,11 @@ export function RecordsPage() {
     </div>}
     <div className={wide ? `browser-records-split${wideDetailOpen ? ' detail-open' : ''}` : undefined}>
     <section className="record-list card">
-      {records.length > 0 && <div className="section-heading record-list-bar"><div className="record-list-heading-actions"><small>显示 {filtered.length} 条</small><IndicatorOrganizer /></div></div>}
+      {records.length > 0 && <div className="section-heading record-list-bar"><div className="record-list-heading-actions"><small>显示 {filtered.length} 条</small>{!readOnlyShare && <IndicatorOrganizer />}</div></div>}
       {filtered.length === 0 && (records.length === 0
         ? (cloudSync?.syncing
           ? <div className="empty-state collection-empty-state"><RefreshCw className="spin" /><h2>正在同步云端检查记录…</h2><p>记录更新后将自动显示在此处，核磁影像点开后再按需缓存。</p></div>
-          : <div className="empty-state collection-empty-state"><FileImage /><h2>还没有检查记录</h2><p>{cloudSyncAvailable ? '下拉或刷新页面可拉取云端最新记录，或导入本地报告。' : '导入报告后，自动提取日期、指标与异常项。'}</p><div className="empty-state-actions">{cloudSyncAvailable && <button type="button" className="button secondary" onClick={triggerCloudRefresh}><RefreshCw aria-hidden="true" />拉取云端记录</button>}<Link className="button primary" to="/import"><FileUp />导入第一份报告</Link></div></div>)
+          : <div className="empty-state collection-empty-state"><FileImage /><h2>还没有检查记录</h2><p>{readOnlyShare ? '当前分享档案暂无检查记录，可点击下方按钮刷新最新数据。' : cloudSyncAvailable ? '下拉或刷新页面可拉取云端最新记录，或导入本地报告。' : '导入报告后，自动提取日期、指标与异常项。'}</p><div className="empty-state-actions">{cloudSyncAvailable && <button type="button" className="button secondary" onClick={triggerCloudRefresh}><RefreshCw aria-hidden="true" />拉取云端记录</button>}{!readOnlyShare && <Link className="button primary" to="/import"><FileUp />导入第一份报告</Link>}</div></div>)
         : <div className="empty-state filtered-empty-state"><Search /><h3>没有符合条件的记录</h3><p>换个关键词或清除筛选试试。</p></div>)}
       <div className="record-date-groups">
         {dateGroups.map((group) => {
@@ -387,8 +381,8 @@ export function RecordsPage() {
                 className="record-row-container"
                 surfaceClassName={`record-row-surface${listEditMode ? ' editing' : ''}`}
                 editMode={listEditMode}
-                onLongPress={() => enterListEditMode(record.id)}
-                actions={[{
+                onLongPress={readOnlyShare ? undefined : () => enterListEditMode(record.id)}
+                actions={readOnlyShare ? [] : [{
                   id: 'delete',
                   label: '删除',
                   accessibilityLabel: `删除检查记录：${title}`,
@@ -414,7 +408,7 @@ export function RecordsPage() {
         <div className="detail-pane-header">
           <h2 id="browser-records-detail-title">{editing ? '编辑检查报告' : recordDisplayTitle(wideDetailRecord)}</h2>
           <div className="detail-pane-actions">
-            {!editing && <DetailEditButton label="编辑报告" onClick={() => setEditing(true)} />}
+            {!editing && !readOnlyShare && <DetailEditButton label="编辑报告" onClick={() => setEditing(true)} />}
             <button type="button" className="icon-button detail-close-button" aria-label="关闭详情" title="关闭详情" onClick={closeRecordDetail}><X aria-hidden="true" /></button>
           </div>
         </div>

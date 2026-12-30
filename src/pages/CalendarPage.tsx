@@ -367,7 +367,7 @@ export function EventForm({ initialDate, event, hospitalHistory, departmentHisto
 }
 
 export function CalendarPage() {
-  const { events, records = [], vocabulary, deleteEvent } = useApp()
+  const { events, records = [], vocabulary, deleteEvent, readOnlyShare } = useApp()
   const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
   const [month, setMonth] = useState(() => calendarMonth(searchParams.get('month')))
@@ -524,7 +524,7 @@ export function CalendarPage() {
             <div className="calendar-toolbar-actions">
               <button className="text-button calendar-today" onClick={goToToday}>今天</button>
               <ChoicePicker compact iconOnly multiple allLabel="全部事件" selectionNoun="类" label="事件筛选" icon={<Filter />} options={eventFilterOptions} value={filters} onChange={(value) => setFilters(value as EventType[])} />
-              <button className="icon-button calendar-create-button" aria-label="新建事件" title="新建事件" onClick={() => setEventDialog({ mode: 'new' })}><Plus /></button>
+              {!readOnlyShare && <button className="icon-button calendar-create-button" aria-label="新建事件" title="新建事件" onClick={() => setEventDialog({ mode: 'new' })}><Plus /></button>}
             </div>
           </div>
           <div className="weekday-row">{['一', '二', '三', '四', '五', '六', '日'].map((day) => <span key={day}>周{day}</span>)}</div>
@@ -558,7 +558,7 @@ export function CalendarPage() {
             {selectedEvents.length === 0 && <div className="empty-inline">
               <CalendarDaysIcon />
               <span>这一天还没有记录</span>
-              <button type="button" className="button secondary" onClick={() => setEventDialog({ mode: 'new' })}><Plus aria-hidden="true" />记录当日事件</button>
+              {!readOnlyShare && <button type="button" className="button secondary" onClick={() => setEventDialog({ mode: 'new' })}><Plus aria-hidden="true" />记录当日事件</button>}
             </div>}
             {selectedEvents.map((event) => <SwipeableListItem
               itemId={event.id}
@@ -566,8 +566,8 @@ export function CalendarPage() {
               className="agenda-item-row"
               surfaceClassName={`agenda-item-surface${agendaEditMode ? ' editing' : ''}`}
               editMode={agendaEditMode}
-              onLongPress={() => enterAgendaEditMode(event.id)}
-              actions={[{
+              onLongPress={readOnlyShare ? undefined : () => enterAgendaEditMode(event.id)}
+              actions={readOnlyShare ? [] : [{
                 id: 'delete',
                 label: '删除',
                 accessibilityLabel: `删除病程事件：${event.title}`,
@@ -583,7 +583,7 @@ export function CalendarPage() {
           </div>
         </section>
       </div>
-      {eventDialog?.mode === 'view' && openedEvent && <Modal key="event-view" title={openedEvent.title} onClose={closeEvent} wide hideClose headerAction={<DetailEditButton onClick={() => setEventDialog({ mode: 'edit', id: openedEvent.id })} />}>
+      {eventDialog?.mode === 'view' && openedEvent && <Modal key="event-view" title={openedEvent.title} onClose={closeEvent} wide hideClose headerAction={readOnlyShare ? undefined : <DetailEditButton onClick={() => setEventDialog({ mode: 'edit', id: openedEvent.id })} />}>
         <EventDetails event={openedEvent} />
       </Modal>}
       {(eventDialog?.mode === 'new' || (eventDialog?.mode === 'edit' && openedEvent)) && <Modal key="event-form" title={openedEvent ? '编辑病程事件' : '新建病程事件'} onClose={returnFromEventForm} wide>
