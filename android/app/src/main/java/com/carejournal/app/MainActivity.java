@@ -49,7 +49,7 @@ public class MainActivity extends BridgeActivity {
     private void showStartupOverlay() {
         ViewGroup content = findViewById(android.R.id.content);
         FrameLayout overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(Color.rgb(247, 240, 232));
+        overlay.setBackgroundColor(Color.rgb(245, 238, 229));
         overlay.setClickable(true);
         overlay.setFocusable(true);
 

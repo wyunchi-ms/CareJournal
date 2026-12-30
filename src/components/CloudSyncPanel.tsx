@@ -236,8 +236,8 @@ export function CloudSyncPanel({ onEnabledChange }: { onEnabledChange: (enabled:
       : browserProfile
         ? browserProfile.username
         : preferences.cloudSyncEnabled
-          ? (remoteStatus?.hasChanges ? `云端有 ${remoteStatus.behindCount} 条新变更` : '已连接云端服务器')
-          : '数据留在本机 · 可选启用'}
+          ? (remoteStatus?.hasChanges ? `${remoteStatus.behindCount} 条待同步` : '已连接')
+          : '未连接'}
     expanded={expanded}
     onToggle={() => setExpanded((value) => !value)}
     progress={collapsedCardProgress}
@@ -249,7 +249,6 @@ export function CloudSyncPanel({ onEnabledChange }: { onEnabledChange: (enabled:
           <div className="browser-profile-meta">
             <strong>{browserProfile.username}</strong>
             <small className="browser-server-address">{browserProfile.endpoint}</small>
-            {!activeProgress && <small>{remoteStatus?.hasChanges ? `云端有 ${remoteStatus.behindCount} 条新变更待同步。` : '刷新页面或检查页下拉时会自动更新本地记录缓存；核磁等影像点开后再按需下载缓存。'}</small>}
           </div>
         </div>
         {activeProgress && <CloudSyncProgressBar progress={activeProgress} embedded />}
@@ -259,13 +258,7 @@ export function CloudSyncPanel({ onEnabledChange }: { onEnabledChange: (enabled:
         <label className="browser-remember-login"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} disabled={busy} />在此浏览器记住登录</label>
       </div>}
     </> : !supported ? <p className="muted-text">云同步支持 Android、鸿蒙与网页版，当前平台可使用局域网同步。</p> : <>
-      <div className="callout cloud-sync-summary-callout">
-        <div className="cloud-sync-summary-top">
-          <ShieldCheck aria-hidden="true" />
-          <span><strong>云端服务器</strong>{!activeProgress && <small>{remoteStatus?.hasChanges ? `云端有 ${remoteStatus.behindCount} 条新变更待同步；在检查页下拉或点击下方即可拉取。` : '启动应用或在检查页下拉时自动更新本地记录缓存；核磁等影像点开后再按需下载缓存。'}</small>}</span>
-        </div>
-        {activeProgress && <CloudSyncProgressBar progress={activeProgress} embedded />}
-      </div>
+      {activeProgress && <CloudSyncProgressBar progress={activeProgress} />}
       <div className="settings-form-grid">
         <label>服务器地址<input type="url" autoCapitalize="none" autoCorrect="off" placeholder="https://your-server.example.com" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} disabled={busy || loading} /></label>
         <label>用户名<input autoCapitalize="none" autoCorrect="off" autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} disabled={busy || loading} /></label>

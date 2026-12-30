@@ -278,8 +278,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => { pinsRef.current = pins }, [pins])
 
   useEffect(() => {
-    document.documentElement.dataset.theme = preferences.darkMode ? 'dark' : 'light'
-  }, [preferences.darkMode])
+    document.documentElement.dataset.theme = 'light'
+  }, [])
 
   const storeCatalogAssets = useCallback(async (assets: MediaAsset[], changedAssets: MediaAsset[], removedAssetIds: string[] = []) => {
     await Promise.all(changedAssets.map((asset) => repository.put('asset', asset.id, asset)))

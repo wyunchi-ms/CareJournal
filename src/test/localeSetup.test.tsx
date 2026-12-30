@@ -8,7 +8,8 @@ describe('LocaleSetup', () => {
     render(<LocaleSetup initialValue={{ region: 'CN', language: 'zh-CN', setupCompleted: false }} onComplete={onComplete} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'English' }))
-    fireEvent.change(screen.getByRole('combobox', { name: 'Region' }), { target: { value: 'US' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Region：/ }))
+    fireEvent.click(screen.getByRole('radio', { name: 'United States' }))
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
 
     await waitFor(() => expect(onComplete).toHaveBeenCalledWith({ region: 'US', language: 'en', setupCompleted: true }))

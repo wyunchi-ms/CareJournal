@@ -1,4 +1,4 @@
-import { Archive, Check, CheckCircle2, ChevronRight, Download, Eye, EyeOff, Globe2, Info, KeyRound, LogOut, Moon, RefreshCw, ScanText, Share2, ShieldCheck, Sun, Upload } from 'lucide-react'
+import { Archive, Check, CheckCircle2, Download, Eye, EyeOff, Globe2, Info, KeyRound, LogOut, PlugZap, RefreshCw, Save, ScanText, Share2, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { ChoicePicker } from '../components/ChoicePicker'
 import { CloudSharePanel } from '../components/CloudSharePanel'
@@ -252,12 +252,12 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
                   <label>模型<input value={activeProviderSettings.model} onChange={(e) => updateProvider('model', e.target.value)} placeholder={activeProvider.modelPlaceholder} />{activeProvider.id === 'azure-openai' && <small>填写 Azure 部署名称，地址以 /openai/v1 结尾。</small>}</label>
                 </div>
                 {connectionMessage && <p className={`connection-status ${connectionStatus}`} role="status">{connectionStatus === 'success' && <CheckCircle2 />}{connectionMessage}</p>}
-                <div className="form-actions"><button className="button secondary" onClick={() => void test()} disabled={connectionStatus === 'testing'}>测试连接</button><button className="button primary" onClick={() => void save()}>保存配置</button></div>
+                <div className="form-actions"><button className="button secondary" onClick={() => void test()} disabled={connectionStatus === 'testing'}><PlugZap aria-hidden="true" />测试连接</button><button className="button primary" onClick={() => void save()}><Save aria-hidden="true" />保存配置</button></div>
               </div>
             </div>
             <label className="privacy-ocr-setting"><span className="settings-icon"><ScanText /></span><span><strong>PaddleOCR 本地脱敏</strong><small>{form.localPrivacyOcrEnabled
               ? '已开启：图片与 PDF 仅在本机提取并移除身份信息后发送，不上传原图。'
-              : '未开启时图片识别会发送原图；开启后先在本机脱敏提取文字，亦支持非视觉模型。'}</small></span><input type="checkbox" aria-label="PaddleOCR 本地脱敏" checked={form.localPrivacyOcrEnabled} onChange={(e) => setForm((current) => ({ ...current, localPrivacyOcrEnabled: e.target.checked }))} /></label>
+              : '未开启时图片识别会发送原图；开启后先在本机脱敏提取文字，亦支持非视觉模型。'}</small></span><input type="checkbox" className="switch-input" aria-label="PaddleOCR 本地脱敏" checked={form.localPrivacyOcrEnabled} onChange={(e) => setForm((current) => ({ ...current, localPrivacyOcrEnabled: e.target.checked }))} /></label>
           </SettingsCollapsibleCard>
           <CloudSyncPanel onEnabledChange={(cloudSyncEnabled) => setForm((current) => ({ ...current, cloudSyncEnabled }))} />
           <CloudSharePanel cloudConfigured={cloudConfigured} />
@@ -325,15 +325,10 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
           onCancel={() => { setConfirmImportData(null); setPendingImportFile(null) }}
         />
       )}
-      <a className="card settings-direct-row privacy-entry-card" href="#/privacy">
-        <span className="settings-icon" aria-hidden="true"><ShieldCheck /></span>
-        <span className="settings-direct-copy"><strong>隐私与数据</strong><small>数据默认保存在本机 · 查看说明</small></span>
-        <ChevronRight className="settings-direct-chevron" aria-hidden="true" />
-      </a>
       <SettingsCollapsibleCard
         icon={<Globe2 />}
         title={localeText[form.locale.language].settingsTitle}
-        summary={`${regionLabel(form.locale.region, form.locale.language)} · ${localeText[form.locale.language].settingsSummary}`}
+        summary={regionLabel(form.locale.region, form.locale.language)}
         expanded={localeExpanded}
         onToggle={() => setLocaleExpanded((value) => !value)}
       >
@@ -344,14 +339,9 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
           setForm(next)
           await savePreferences(next)
           setLocaleMessage(localeText[next.locale.language].saved)
-        }}>{localeText[form.locale.language].save}</button></div>
+        }}><Check aria-hidden="true" />{localeText[form.locale.language].save}</button></div>
       </SettingsCollapsibleCard>
-      <label className="card settings-direct-row settings-direct-toggle">
-        <span className="settings-icon" aria-hidden="true">{form.darkMode ? <Moon /> : <Sun />}</span>
-        <span className="settings-direct-copy"><strong>深色模式</strong><small>{form.darkMode ? '已开启' : '未开启'}</small></span>
-        <input type="checkbox" className="switch-input" aria-label="深色模式" checked={form.darkMode} onChange={async (e) => { const next = { ...form, darkMode: e.target.checked }; setForm(next); await savePreferences(next) }} />
-      </label>
-      <div className="card settings-direct-row">
+      <div className="card settings-direct-row settings-static-row">
         <span className="settings-icon" aria-hidden="true"><Info /></span>
         <span className="settings-direct-copy"><strong>当前版本</strong><small className="tabular-nums">{APP_VERSION_LABEL}</small></span>
         {import.meta.env.VITE_CAREJOURNAL_BROWSER === '1' && (

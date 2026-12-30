@@ -2,6 +2,7 @@ import { Activity, Check, Globe2, Languages } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { APP_LANGUAGES, APP_REGIONS, localeText, regionLabel } from '../services/localization'
 import type { AppRegion, LocalePreferences } from '../types'
+import { ChoicePicker } from './ChoicePicker'
 
 interface LocaleFieldsProps {
   value: LocalePreferences
@@ -23,11 +24,16 @@ export function LocaleFields({ value, onChange }: LocaleFieldsProps) {
         ><span>{language.nativeLabel}</span>{value.language === language.value && <Check aria-hidden="true" />}</button>)}
       </div>
     </fieldset>
-    <label className="locale-region-field"><span><Globe2 aria-hidden="true" />{text.region}</span>
-      <select value={value.region} onChange={(event) => onChange({ ...value, region: event.target.value as AppRegion })}>
-        {APP_REGIONS.map((region) => <option key={region.value} value={region.value}>{region.labels[value.language]}</option>)}
-      </select>
-    </label>
+    <div className="locale-region-field">
+      <ChoicePicker
+        label={text.region}
+        icon={<Globe2 aria-hidden="true" />}
+        options={APP_REGIONS.map((region) => ({ value: region.value, label: region.labels[value.language] }))}
+        value={value.region}
+        onChange={(nextRegion) => onChange({ ...value, region: nextRegion as AppRegion })}
+        orderByRecent={false}
+      />
+    </div>
   </div>
 }
 

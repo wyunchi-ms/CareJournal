@@ -11,10 +11,10 @@ android {
             keyPassword 'android'
         }
         release {
-            def releaseStore = System.getenv('CAREJOURNAL_ANDROID_KEYSTORE')
-            def releaseStorePassword = System.getenv('CAREJOURNAL_ANDROID_STORE_PASSWORD')
-            def releaseKeyAlias = System.getenv('CAREJOURNAL_ANDROID_KEY_ALIAS')
-            def releaseKeyPassword = System.getenv('CAREJOURNAL_ANDROID_KEY_PASSWORD')
+            def releaseStore = System.getenv('CAREJOURNAL_ANDROID_KEYSTORE') ?: System.getenv('SIGNING_STORE_FILE')
+            def releaseStorePassword = System.getenv('CAREJOURNAL_ANDROID_STORE_PASSWORD') ?: System.getenv('SIGNING_STORE_PASSWORD')
+            def releaseKeyAlias = System.getenv('CAREJOURNAL_ANDROID_KEY_ALIAS') ?: System.getenv('SIGNING_KEY_ALIAS')
+            def releaseKeyPassword = System.getenv('CAREJOURNAL_ANDROID_KEY_PASSWORD') ?: System.getenv('SIGNING_KEY_PASSWORD')
             if (releaseStore && releaseStorePassword && releaseKeyAlias && releaseKeyPassword) {
                 storeFile file(releaseStore)
                 storePassword releaseStorePassword
@@ -27,8 +27,8 @@ android {
         applicationId "com.carejournal.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 145
-        versionName "0.29.8"
+        versionCode 148
+        versionName "0.29.11"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -41,8 +41,10 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            if (System.getenv('CAREJOURNAL_ANDROID_KEYSTORE')) {
+            if (System.getenv('CAREJOURNAL_ANDROID_KEYSTORE') || System.getenv('SIGNING_STORE_FILE')) {
                 signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
             }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'

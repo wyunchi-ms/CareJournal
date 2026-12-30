@@ -182,19 +182,15 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('checkbox', { name: 'PaddleOCR 本地脱敏' })).toBeInTheDocument()
   })
 
-  it('collapses complex settings cards by default while keeping privacy and dark mode one tap away', async () => {
+  it('collapses complex settings cards by default and omits dark mode and privacy disclaimer cards', () => {
     render(<SettingsPage />)
 
     const cardNames = [/智能识别服务/, /局域网同步/, /备份与恢复/, /地区与语言/]
     cardNames.forEach((name) => expect(screen.getByRole('button', { name })).toHaveAttribute('aria-expanded', 'false'))
     expect(screen.getByRole('button', { name: /Azure OpenAI · 尚未配置/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /未开启 · 同一 Wi-Fi 双向同步/ })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /隐私与数据/ })).toHaveAttribute('href', '#/privacy')
-
-    const darkToggle = screen.getByRole('checkbox', { name: '深色模式' })
-    expect(darkToggle).not.toBeChecked()
-    fireEvent.click(darkToggle)
-    await waitFor(() => expect(savePreferences).toHaveBeenCalledWith(expect.objectContaining({ darkMode: true })))
+    expect(screen.queryByRole('link', { name: /隐私与数据/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: '深色模式' })).not.toBeInTheDocument()
   })
 
   it('updates the saved region and language independently', async () => {
@@ -202,7 +198,8 @@ describe('SettingsPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /地区与语言/ }))
     fireEvent.click(screen.getByRole('button', { name: 'English' }))
-    fireEvent.change(screen.getByRole('combobox', { name: 'Region' }), { target: { value: 'US' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Region：/ }))
+    fireEvent.click(screen.getByRole('radio', { name: 'United States' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save region & language' }))
 
     await waitFor(() => expect(savePreferences).toHaveBeenCalledWith(expect.objectContaining({
@@ -449,8 +446,8 @@ describe('SettingsPage', () => {
     fireEvent.click(shareToggle)
 
     await waitFor(() => expect(cloudSync.listCloudShareLinks).toHaveBeenCalledTimes(1))
-    fireEvent.click(screen.getByRole('button', { name: '3 天' }))
-    fireEvent.change(screen.getByPlaceholderText(/复诊给主治医生查看/), { target: { value: '给主治医生' } })
+    fireEvent.click(screen.getByRole('button', { name: '3天' }))
+    fireEvent.change(screen.getByRole('textbox', { name: '备注' }), { target: { value: '给主治医生' } })
     fireEvent.click(screen.getByRole('button', { name: /生成 3 天分享链接/ }))
 
     await waitFor(() => expect(createSpy).toHaveBeenCalledWith({ days: 3, label: '给主治医生' }))
@@ -459,7 +456,7 @@ describe('SettingsPage', () => {
     const revokeButton = await screen.findByRole('button', { name: /撤销/ })
     fireEvent.click(revokeButton)
     await waitFor(() => expect(revokeSpy).toHaveBeenCalledWith('share1234567890ab'))
-    expect(screen.getByText('已撤销')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('已撤销')
   })
 
   it('does not render a local MRI 3D model import card in settings', () => {

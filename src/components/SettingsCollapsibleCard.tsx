@@ -14,7 +14,7 @@ interface SettingsCollapsibleCardProps {
   className?: string
   icon: ReactNode
   title: string
-  summary: ReactNode
+  summary?: ReactNode
   expanded: boolean
   onToggle: () => void
   progress?: SettingsCardProgress | null
@@ -45,15 +45,23 @@ export function SettingsCollapsibleCard({
   return <section id={id} className={`settings-section card settings-collapsible-card${expanded ? ' expanded' : ''}${showCardProgress ? ' has-card-progress' : ''}${className ? ` ${className}` : ''}`}>
     <div className="settings-collapse-header">
       {showCardProgress && (
-        <div
-          className={`settings-card-progress-bg${clampedPercent === null ? ' indeterminate' : ''}${clampedPercent !== null && clampedPercent > 0 ? ' nonzero' : ''}`}
-          style={clampedPercent !== null ? { width: `${clampedPercent}%` } : undefined}
-          role="progressbar"
-          aria-label={progress!.label}
-          aria-valuemin={hasCount ? 0 : clampedPercent !== null ? 0 : undefined}
-          aria-valuemax={hasCount ? progress!.total : clampedPercent !== null ? 100 : undefined}
-          aria-valuenow={hasCount ? clampedDone : clampedPercent ?? undefined}
-        />
+        <>
+          <div
+            className={`settings-card-progress-bg${clampedPercent === null ? ' indeterminate' : ''}${clampedPercent !== null && clampedPercent > 0 ? ' nonzero' : ''}`}
+            style={clampedPercent !== null ? { width: `${clampedPercent}%` } : undefined}
+            role="progressbar"
+            aria-label={progress!.label}
+            aria-valuemin={hasCount ? 0 : clampedPercent !== null ? 0 : undefined}
+            aria-valuemax={hasCount ? progress!.total : clampedPercent !== null ? 100 : undefined}
+            aria-valuenow={hasCount ? clampedDone : clampedPercent ?? undefined}
+          />
+          <div className="settings-card-progress-track" aria-hidden="true">
+            <div
+              className={`settings-card-progress-bar${clampedPercent === null ? ' indeterminate' : ''}${clampedPercent !== null && clampedPercent > 0 ? ' nonzero' : ''}`}
+              style={clampedPercent !== null ? { width: `${clampedPercent}%` } : undefined}
+            />
+          </div>
+        </>
       )}
       <button
         type="button"
@@ -63,7 +71,7 @@ export function SettingsCollapsibleCard({
         onClick={onToggle}
       >
         <span className="settings-icon">{icon}</span>
-        <span className="settings-collapse-copy"><strong>{title}</strong><small>{summary}</small></span>
+        <span className="settings-collapse-copy"><strong>{title}</strong>{summary ? <small>{summary}</small> : null}</span>
         {showProgressMeta && (
           <span className="settings-collapse-progress-meta" role="status" aria-atomic="true">
             {clampedPercent !== null && <strong className="settings-collapse-progress-percent">{clampedPercent}%</strong>}
