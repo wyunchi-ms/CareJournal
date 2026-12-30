@@ -10,7 +10,7 @@ import {
 import { lanSyncTransport } from '../services/lanSyncTransport'
 import { repository } from '../db/repository'
 import { getSecureCloudCredentials, removeSecureCloudCredentials, setSecureCloudCredentials } from '../services/secureCloudCredentials'
-import { clearCloudSessionCache, synchronizeCloud, testCloudConnection } from '../services/cloudSync'
+import { clearCloudSessionCache, downloadCloudAsset, synchronizeCloud, testCloudConnection } from '../services/cloudSync'
 
 function mockBridge(): HarmonyBridgeApi {
   return {
@@ -141,6 +141,43 @@ describe('HarmonyOS bridge', () => {
     expect(Array.from(atob(calls[1][3]), (character) => character.charCodeAt(0))).toEqual([0, 127, 255])
     const downloaded = await fetchHarmonyCloud('https://blob.example.test/assets/test')
     expect(Array.from(new Uint8Array(await downloaded.arrayBuffer()))).toEqual([0, 128, 255])
+  })
+
+  it('uses the configured Docker HTTP origin for login and relative attachment URLs', async () => {
+    const bridge = mockBridge()
+    window.CareJournalHarmony = bridge
+    const endpoint = 'http://192.168.1.10:8787'
+    const assetId = `sha256:${'a'.repeat(64)}`
+    vi.mocked(bridge.cloudCredentialsGet).mockResolvedValue(JSON.stringify({ endpoint }))
+    vi.mocked(bridge.cloudRequest).mockImplementation(async (_method, url) => {
+      if (url.endsWith('/login')) return JSON.stringify({ status: 200, bodyBase64: btoa('{"token":"test-token"}') })
+      if (url.includes('/blobs/raw/')) return JSON.stringify({ status: 404, bodyBase64: '' })
+      return JSON.stringify({
+        status: 200,
+        bodyBase64: btoa(JSON.stringify({ url: '/api/v1/blobs/raw/test', auth: 'bearer' })),
+      })
+    })
+
+    await expect(downloadCloudAsset(assetId)).rejects.toThrow('HTTP 404')
+    const calls = vi.mocked(bridge.cloudRequest).mock.calls
+    expect(calls[0].slice(0, 2)).toEqual(['POST', `${endpoint}/api/v1/login`])
+    expect(calls[2].slice(0, 3)).toEqual([
+      'GET', `${endpoint}/api/v1/blobs/raw/test`, '{"authorization":"Bearer test-token"}',
+    ])
+  })
+
+  it('does not send an attachment request to an unrelated cleartext origin', async () => {
+    const bridge = mockBridge()
+    window.CareJournalHarmony = bridge
+    vi.mocked(bridge.cloudCredentialsGet).mockResolvedValue(JSON.stringify({ endpoint: 'https://example.test' }))
+    vi.mocked(bridge.cloudRequest).mockImplementation(async (_method, url) => JSON.stringify({
+      status: 200,
+      bodyBase64: btoa(url.endsWith('/login') ? '{"token":"test-token"}'
+        : '{"url":"http://files.example.test/attachment"}'),
+    }))
+
+    await expect(downloadCloudAsset(`sha256:${'b'.repeat(64)}`)).rejects.toThrow('HTTP 传输文件')
+    expect(bridge.cloudRequest).toHaveBeenCalledTimes(2)
   })
 
   it('replays an interrupted legacy pull and removes only matched cloud echo uploads', async () => {
