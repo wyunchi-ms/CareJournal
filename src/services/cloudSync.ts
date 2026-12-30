@@ -126,6 +126,7 @@ export interface CloudSyncProgress {
   message: string
   detail?: string
   count?: { done: number; total: number }
+  processed?: number
 }
 
 export interface CloudSyncOptions {
@@ -1042,8 +1043,13 @@ async function applyPointersToLocal(
     onPhase(`下载云端条目（${cursorLabel}）`)
     const showDownload = (done: number) => report({
       message: '正在下载本批云端条目',
-      detail: `本批已读取 ${done} / ${remotePointers.length} 条；已缓存 ${totalSoFar} 条记录与索引`,
-      count: { done, total: remotePointers.length },
+      detail: overallCount
+        ? `已下载 ${Math.min(totalSoFar + done, overallCount.total)} / ${overallCount.total} 条记录与索引`
+        : `本批已读取 ${done} / ${remotePointers.length} 条；累计 ${totalSoFar + done} 条`,
+      count: overallCount
+        ? { done: Math.min(totalSoFar + done, overallCount.total), total: overallCount.total }
+        : { done, total: remotePointers.length },
+      processed: totalSoFar + done,
     })
     showDownload(0)
     for (let index = 0; index < remotePointers.length; index += 8) {
@@ -1084,8 +1090,10 @@ async function applyPointersToLocal(
   const mergedSoFar = totalSoFar + pointers.length
   report({
     message: '正在合并到本机',
-    detail: `本批 ${pointers.length} 条；累计 ${mergedSoFar} 条记录与附件索引（核磁原图点开再缓存）`,
-    ...(overallCount && { count: overallCount }),
+    detail: overallCount
+      ? `已合并 ${overallCount.done} / ${overallCount.total} 条记录与附件索引（核磁原图点开再缓存）`
+      : `已下载 ${mergedSoFar} 条记录与附件索引（本批 ${pointers.length} 条）`,
+    ...(overallCount ? { count: overallCount } : { processed: mergedSoFar }),
   })
   await mergeSnapshot(snapshot)
 
@@ -1126,9 +1134,13 @@ async function pullSnapshot(
       detail: knownTotalItems
         ? `已同步 ${total} / ${knownTotalItems} 条记录与附件索引（核磁原图点开再缓存）`
         : total > 0
-          ? `已同步 ${total} 条记录与附件索引（核磁原图点开再缓存）`
+          ? `已下载 ${total} 条记录与附件索引（核磁原图点开再缓存）`
           : '正在向服务器查询最新列表…',
-      ...(knownTotalItems && knownTotalItems > 0 ? { count: { done: Math.min(total, knownTotalItems), total: knownTotalItems } } : {}),
+      ...(knownTotalItems && knownTotalItems > 0
+        ? { count: { done: Math.min(total, knownTotalItems), total: knownTotalItems } }
+        : total > 0
+          ? { processed: total }
+          : {}),
     })
     const query = `sync/snapshot?limit=${PULL_BATCH_SIZE}&includePayload=true${cursorToken ? `&cursorToken=${encodeURIComponent(cursorToken)}` : ''}`
     let page: SnapshotPageResponse
@@ -1202,7 +1214,7 @@ async function pullPages(
     report({
       message: '正在获取云端变更列表',
       detail: total > 0 ? `已更新 ${total} 条记录与附件索引` : '正在向服务器查询最新变更…',
-      ...(currentProgress && { count: currentProgress }),
+      ...(currentProgress ? { count: currentProgress } : total > 0 ? { processed: total } : {}),
     })
     const excludeParam = !state.recoveringLegacy && state.deviceId
       ? `&excludeDeviceId=${encodeURIComponent(state.deviceId)}`
@@ -1707,7 +1719,7 @@ async function cacheDicomList(
   let failed = 0
   const update = () => report({
     message: '正在缓存 DICOM 原图',
-    detail: `离线可用 ${ready} 张${failed ? `，未缓存 ${failed} 张` : ''}`,
+    detail: `已处理 ${ready + failed} / ${items.length} 张 · 离线可用 ${ready} 张${failed ? `，未缓存 ${failed} 张` : ''}`,
     count: { done: ready + failed, total: items.length },
   })
   update()

@@ -350,15 +350,18 @@ export async function pullSnapshotPage(
 
   const matched: Array<CurrentRow & { rowKey: string }> = []
   let hasMore = false
+  let totalItems = 0
   for await (const entity of entries) {
     if (!entity.rowKey?.startsWith('entity:')) continue
     const deleted = Boolean(entity.deleted)
     if (!includeDeleted && deleted) continue
     const kind = String(entity.kind)
     if (kinds && !kinds.has(kind)) continue
+    totalItems += 1
     if (matched.length >= limit) {
       hasMore = true
-      break
+      if (cursorToken) break
+      continue
     }
     matched.push({
       partitionKey: entity.partitionKey,
@@ -383,6 +386,7 @@ export async function pullSnapshotPage(
     items,
     serverCursor,
     headCursor,
+    ...(!cursorToken ? { totalItems } : {}),
     hasMore,
     nextCursor,
   }

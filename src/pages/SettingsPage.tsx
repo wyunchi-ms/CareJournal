@@ -262,51 +262,53 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
           <CloudSyncPanel onEnabledChange={(cloudSyncEnabled) => setForm((current) => ({ ...current, cloudSyncEnabled }))} />
           <CloudSharePanel cloudConfigured={cloudConfigured} />
           {!lanSyncManagedGlobally && <LanSyncPanel />}
-          <SettingsCollapsibleCard
-            className="backup-entry-card"
-            icon={<Archive />}
-            title="备份与恢复"
-            summary="导出或恢复 ZIP 完整备份"
-            expanded={backupExpanded}
-            onToggle={() => setBackupExpanded((value) => !value)}
-          >
-            <div className="form-actions backup-actions">
-              <button className="button secondary" onClick={() => void handleExport()} disabled={isExporting || isImporting}>
-                <Download aria-hidden="true" /> {isExporting ? '正在导出…' : '导出备份'}
-              </button>
-              <button className="button secondary" onClick={() => void handleImportClick()} disabled={isExporting || isImporting}>
-                <Upload aria-hidden="true" /> {isImporting ? '正在读取…' : '导入备份'}
-              </button>
-              <input
-                type="file"
-                ref={fileInputRef}
-                style={{ display: 'none' }}
-                accept=".zip,application/zip,.json,application/json,application/x-carejournal+json"
-                onChange={handleFileSelected}
-              />
-            </div>
-            {backupError && <p className="connection-status failed" role="alert">{backupError}</p>}
-            {backupSuccess && <p className="connection-status success" role="status"><CheckCircle2 />{backupSuccess}</p>}
-
-            {showPasswordPrompt && (
-              <div className="password-prompt">
-                <p>该旧版备份文件需要密码才能解密：</p>
-                <label>
-                  备份密码
-                  <input
-                    type="password"
-                    value={importPassword}
-                    onChange={(e) => setImportPassword(e.target.value)}
-                    placeholder="请输入密码"
-                  />
-                </label>
-                <div className="form-actions">
-                  <button className="button secondary" onClick={() => { setShowPasswordPrompt(false); setPendingImportFile(null); setImportPassword(''); setBackupError('') }}>取消</button>
-                  <button className="button primary" onClick={() => void handlePasswordSubmit()} disabled={!importPassword}>重试导入</button>
-                </div>
+          {!cloudConfigured && (
+            <SettingsCollapsibleCard
+              className="backup-entry-card"
+              icon={<Archive />}
+              title="备份与恢复"
+              summary="导出或恢复 ZIP 完整备份"
+              expanded={backupExpanded}
+              onToggle={() => setBackupExpanded((value) => !value)}
+            >
+              <div className="form-actions backup-actions">
+                <button className="button secondary" onClick={() => void handleExport()} disabled={isExporting || isImporting}>
+                  <Download aria-hidden="true" /> {isExporting ? '正在导出…' : '导出备份'}
+                </button>
+                <button className="button secondary" onClick={() => void handleImportClick()} disabled={isExporting || isImporting}>
+                  <Upload aria-hidden="true" /> {isImporting ? '正在读取…' : '导入备份'}
+                </button>
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  style={{ display: 'none' }}
+                  accept=".zip,application/zip,.json,application/json,application/x-carejournal+json"
+                  onChange={handleFileSelected}
+                />
               </div>
-            )}
-          </SettingsCollapsibleCard>
+              {backupError && <p className="connection-status failed" role="alert">{backupError}</p>}
+              {backupSuccess && <p className="connection-status success" role="status"><CheckCircle2 />{backupSuccess}</p>}
+
+              {showPasswordPrompt && (
+                <div className="password-prompt">
+                  <p>该旧版备份文件需要密码才能解密：</p>
+                  <label>
+                    备份密码
+                    <input
+                      type="password"
+                      value={importPassword}
+                      onChange={(e) => setImportPassword(e.target.value)}
+                      placeholder="请输入密码"
+                    />
+                  </label>
+                  <div className="form-actions">
+                    <button className="button secondary" onClick={() => { setShowPasswordPrompt(false); setPendingImportFile(null); setImportPassword(''); setBackupError('') }}>取消</button>
+                    <button className="button primary" onClick={() => void handlePasswordSubmit()} disabled={!importPassword}>重试导入</button>
+                  </div>
+                </div>
+              )}
+            </SettingsCollapsibleCard>
+          )}
         </>
       )}
 

@@ -10,7 +10,15 @@ import * as cloudCredentials from '../services/secureCloudCredentials'
 const { savePreferences, restoreBackup, cloudState } = vi.hoisted(() => ({
   savePreferences: vi.fn(async () => undefined),
   restoreBackup: vi.fn(async () => undefined),
-  cloudState: { enabled: false },
+  cloudState: {
+    enabled: false,
+    runtime: {
+      syncing: false,
+      progress: null as cloudSync.CloudSyncProgress | null,
+      error: null as string | null,
+      lastResult: null,
+    },
+  },
 }))
 
 vi.mock('../services/backup', () => {
@@ -55,6 +63,7 @@ vi.mock('../store/AppContext', () => ({
     records: [],
     pins: [],
     reimbursementPlans: [],
+    cloudSync: cloudState.runtime,
     savePreferences,
     restoreBackup,
   }),
@@ -70,6 +79,12 @@ describe('SettingsPage', () => {
   })
   beforeEach(() => {
     cloudState.enabled = false
+    cloudState.runtime = {
+      syncing: false,
+      progress: null,
+      error: null,
+      lastResult: null,
+    }
     savePreferences.mockClear()
     vi.mocked(exportBackup).mockClear()
     vi.mocked(exportAndroidBackupZip).mockClear()
@@ -97,7 +112,9 @@ describe('SettingsPage', () => {
 
     fireEvent.click(button)
     expect(screen.getByRole('button', { name: '正在同步…' })).toBeDisabled()
-    expect(screen.getByRole('status')).toHaveTextContent('已上传 2 / 4 个分块')
+    expect(screen.getByRole('status')).toHaveTextContent('正在上传附件')
+    expect(screen.getByRole('status')).not.toHaveTextContent('已上传 2 / 4 个分块')
+    expect(screen.getByRole('status')).toHaveTextContent('2 / 4')
     expect(screen.getByRole('status')).toHaveTextContent('50%')
     expect(screen.getByRole('progressbar', { name: '正在上传附件' })).toHaveAttribute('value', '2')
 
@@ -448,5 +465,66 @@ describe('SettingsPage', () => {
   it('does not render a local MRI 3D model import card in settings', () => {
     render(<SettingsPage />)
     expect(screen.queryByRole('button', { name: /核磁 3D 模型/ })).not.toBeInTheDocument()
+  })
+
+  it('hides backup and restore when cloud sync is configured and shows it when not configured', () => {
+    const { unmount } = render(<SettingsPage />)
+    expect(screen.getByRole('button', { name: /备份与恢复/ })).toBeInTheDocument()
+    unmount()
+
+    cloudState.enabled = true
+    vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('android')
+    vi.spyOn(cloudCredentials, 'getSecureCloudCredentials').mockResolvedValue(null)
+    render(<SettingsPage />)
+    expect(screen.queryByRole('button', { name: /备份与恢复/ })).not.toBeInTheDocument()
+  })
+
+  it('shows card-background progress with processed and total counts on the collapsed cloud sync card while syncing', () => {
+    cloudState.enabled = true
+    cloudState.runtime = {
+      syncing: true,
+      progress: {
+        message: '正在缓存 DICOM 原图',
+        detail: '已处理 102 / 8100 张 · 离线可用 102 张',
+        count: { done: 102, total: 8100 },
+      },
+      error: null,
+      lastResult: null,
+    }
+    vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('android')
+    vi.spyOn(cloudCredentials, 'getSecureCloudCredentials').mockResolvedValue(null)
+
+    render(<SettingsPage />)
+
+    const toggle = screen.getByRole('button', { name: /云同步/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    const progressBar = screen.getByRole('progressbar', { name: '正在缓存 DICOM 原图' })
+    expect(progressBar).toHaveAttribute('aria-valuenow', '102')
+    expect(progressBar).toHaveAttribute('aria-valuemax', '8100')
+    expect(progressBar).toHaveStyle({ width: '1%' })
+    expect(screen.getByRole('status')).toHaveTextContent('102 / 8100')
+    expect(screen.getByRole('status')).toHaveTextContent('1%')
+  })
+
+  it('shows processed count and indeterminate background bar when total is not yet known', () => {
+    cloudState.enabled = true
+    cloudState.runtime = {
+      syncing: true,
+      progress: {
+        message: '正在合并到本机',
+        detail: '已下载 400 条记录与附件索引（本批 200 条）',
+        processed: 400,
+      },
+      error: null,
+      lastResult: null,
+    }
+    vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('android')
+    vi.spyOn(cloudCredentials, 'getSecureCloudCredentials').mockResolvedValue(null)
+
+    render(<SettingsPage />)
+
+    const progressBar = screen.getByRole('progressbar', { name: '正在合并到本机' })
+    expect(progressBar).toHaveClass('indeterminate')
+    expect(screen.getByRole('status')).toHaveTextContent('400')
   })
 })

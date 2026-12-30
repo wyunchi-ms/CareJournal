@@ -203,6 +203,27 @@ export function CloudSyncPanel({ onEnabledChange }: { onEnabledChange: (enabled:
   const browserNeedsPassword = Boolean(browserProfile && !getBrowserCloudToken() && !canResumeBrowserCloud())
   const canSyncNow = browserProfile ? !browserNeedsPassword : preferences.cloudSyncEnabled
   const syncingNow = action === 'sync' || externalSyncing
+  const fallbackProgress: CloudSyncProgress | null = action === 'cache'
+    ? { message: '正在缓存离线影像', detail: '正在检查需要离线缓存的 DICOM 影像…' }
+    : syncingNow
+      ? { message: '正在同步云端记录', detail: '正在连接服务器并检查最新变更…' }
+      : null
+  const activeProgress = progress ?? fallbackProgress
+  const collapsedCardProgress = activeProgress
+    ? (() => {
+      const hasCount = Boolean(activeProgress.count && activeProgress.count.total > 0)
+      const done = hasCount ? Math.min(activeProgress.count!.total, Math.max(0, activeProgress.count!.done)) : undefined
+      const total = hasCount ? activeProgress.count!.total : undefined
+      const percent = hasCount ? Math.round((done! / total!) * 100) : null
+      return {
+        label: activeProgress.message,
+        done,
+        total,
+        processed: !hasCount ? activeProgress.processed : undefined,
+        percent,
+      }
+    })()
+    : null
 
   if (lanSyncActive && !preferences.cloudSyncEnabled && !browserProfile) return null
 
@@ -210,9 +231,16 @@ export function CloudSyncPanel({ onEnabledChange }: { onEnabledChange: (enabled:
     className="cloud-sync-card"
     icon={<Cloud />}
     title="云同步"
-    summary={!expanded && progress ? progress.message : browserProfile ? browserProfile.username : preferences.cloudSyncEnabled ? (remoteStatus?.hasChanges ? `云端有 ${remoteStatus.behindCount} 条新变更` : '已连接云端服务器') : '数据留在本机 · 可选启用'}
+    summary={!expanded && activeProgress
+      ? activeProgress.message
+      : browserProfile
+        ? browserProfile.username
+        : preferences.cloudSyncEnabled
+          ? (remoteStatus?.hasChanges ? `云端有 ${remoteStatus.behindCount} 条新变更` : '已连接云端服务器')
+          : '数据留在本机 · 可选启用'}
     expanded={expanded}
     onToggle={() => setExpanded((value) => !value)}
+    progress={collapsedCardProgress}
   >
     {browserProfile ? <>
       <div className="callout browser-profile-callout cloud-sync-summary-callout">
@@ -221,10 +249,10 @@ export function CloudSyncPanel({ onEnabledChange }: { onEnabledChange: (enabled:
           <div className="browser-profile-meta">
             <strong>{browserProfile.username}</strong>
             <small className="browser-server-address">{browserProfile.endpoint}</small>
-            {!progress && <small>{remoteStatus?.hasChanges ? `云端有 ${remoteStatus.behindCount} 条新变更待同步。` : '刷新页面或检查页下拉时会自动更新本地记录缓存；核磁等影像点开后再按需下载缓存。'}</small>}
+            {!activeProgress && <small>{remoteStatus?.hasChanges ? `云端有 ${remoteStatus.behindCount} 条新变更待同步。` : '刷新页面或检查页下拉时会自动更新本地记录缓存；核磁等影像点开后再按需下载缓存。'}</small>}
           </div>
         </div>
-        {progress && <CloudSyncProgressBar progress={progress} embedded />}
+        {activeProgress && <CloudSyncProgressBar progress={activeProgress} embedded />}
       </div>
       {browserNeedsPassword && <div className="settings-form-grid">
         <label>服务器密码<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} disabled={busy} /></label>
@@ -234,9 +262,9 @@ export function CloudSyncPanel({ onEnabledChange }: { onEnabledChange: (enabled:
       <div className="callout cloud-sync-summary-callout">
         <div className="cloud-sync-summary-top">
           <ShieldCheck aria-hidden="true" />
-          <span><strong>云端服务器</strong>{!progress && <small>{remoteStatus?.hasChanges ? `云端有 ${remoteStatus.behindCount} 条新变更待同步；在检查页下拉或点击下方即可拉取。` : '启动应用或在检查页下拉时自动更新本地记录缓存；核磁等影像点开后再按需下载缓存。'}</small>}</span>
+          <span><strong>云端服务器</strong>{!activeProgress && <small>{remoteStatus?.hasChanges ? `云端有 ${remoteStatus.behindCount} 条新变更待同步；在检查页下拉或点击下方即可拉取。` : '启动应用或在检查页下拉时自动更新本地记录缓存；核磁等影像点开后再按需下载缓存。'}</small>}</span>
         </div>
-        {progress && <CloudSyncProgressBar progress={progress} embedded />}
+        {activeProgress && <CloudSyncProgressBar progress={activeProgress} embedded />}
       </div>
       <div className="settings-form-grid">
         <label>服务器地址<input type="url" autoCapitalize="none" autoCorrect="off" placeholder="https://your-server.example.com" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} disabled={busy || loading} /></label>

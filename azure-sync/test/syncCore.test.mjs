@@ -207,6 +207,7 @@ test('pullSnapshotPage streams live current entities with pagination and skips d
   const page1 = await pullSnapshotPage(store.adapter, { limit: 1, includePayload: true, includeDeleted: false })
   assert.equal(page1.serverCursor, 5)
   assert.equal(page1.headCursor, 5)
+  assert.equal(page1.totalItems, 2)
   assert.equal(page1.hasMore, true)
   assert.equal(page1.items.length, 1)
   assert.ok(page1.nextCursor)
@@ -214,6 +215,7 @@ test('pullSnapshotPage streams live current entities with pagination and skips d
   const page2 = await pullSnapshotPage(store.adapter, {
     cursorToken: page1.nextCursor, limit: 10, includePayload: true, includeDeleted: false,
   })
+  assert.equal(page2.totalItems, undefined)
   assert.equal(page2.hasMore, false)
   assert.equal(page2.nextCursor, null)
   assert.equal(page2.items.length, 1)

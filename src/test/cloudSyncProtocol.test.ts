@@ -353,6 +353,37 @@ describe('cloud sync protocol upgrades', () => {
       expect.objectContaining({ message: '正在合并到本机', count: { done: 1, total: 2 } }),
       expect.objectContaining({ message: '正在合并到本机', count: { done: 2, total: 2 } }),
     ]))
+
+    // 3. Snapshot pull without backend totalItems still reports live processed count
+    await repository.setCloudSyncState({ cursor: 0, cloudMergeVersion: 3, bootstrapped: true, deviceId: 'dev-prog' })
+    const legacySnapUpdates: Array<{ message: string; processed?: number; count?: { done: number; total: number } }> = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const parsed = new URL(url)
+      if (parsed.pathname.endsWith('/sync/snapshot')) {
+        if (!parsed.searchParams.get('cursorToken')) {
+          return Response.json({
+            items: [{ seq: 1, kind: 'record', id: 's1', updatedAt: timestamp, deleted: false, payload: mkRecord('s1') }],
+            serverCursor: 2,
+            headCursor: 2,
+            hasMore: true,
+            nextCursor: 'tok-1',
+          })
+        }
+        return Response.json({
+          items: [{ seq: 2, kind: 'record', id: 's2', updatedAt: timestamp, deleted: false, payload: mkRecord('s2') }],
+          serverCursor: 2,
+          headCursor: 2,
+          hasMore: false,
+          nextCursor: null,
+        })
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    }))
+    await synchronizeCloud(undefined, (update) => legacySnapUpdates.push(update))
+    expect(legacySnapUpdates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ message: '正在合并到本机', processed: 1 }),
+      expect.objectContaining({ message: '正在合并到本机', count: { done: 2, total: 2 } }),
+    ]))
   })
 
   it('backfills mriModel entities via snapshot when upgrading from cloudMergeVersion 2', async () => {
