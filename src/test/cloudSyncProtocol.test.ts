@@ -147,7 +147,7 @@ describe('cloud sync protocol upgrades', () => {
     // 5. Older server returning 404 for /sync/snapshot transparently falls back to /sync
     calls.length = 0
     mode = 'legacy-fallback'
-    await repository.setCloudSyncState({ cursor: 0, cloudMergeVersion: 2, bootstrapped: true, deviceId: 'dev-1' })
+    await repository.setCloudSyncState({ cursor: 0, cloudMergeVersion: 3, bootstrapped: true, deviceId: 'dev-1' })
     await expect(synchronizeCloud()).resolves.toMatchObject({ sent: 0, received: 1, cursor: 1 })
     expect(calls.some((call) => call.includes('/sync/snapshot'))).toBe(true)
     expect(calls.some((call) => call.includes('/sync?'))).toBe(true)
@@ -248,7 +248,7 @@ describe('cloud sync protocol upgrades', () => {
     vi.stubGlobal('fetch', fetch)
 
     // Use existing active browser profile (openBrowserProfile only allows one open workspace per process)
-    await repository.setCloudSyncState({ cursor: 0, cloudMergeVersion: 2, bootstrapped: true, deviceId: 'dev-rel' })
+    await repository.setCloudSyncState({ cursor: 0, cloudMergeVersion: 3, bootstrapped: true, deviceId: 'dev-rel' })
     await repository.put('asset', assetA.id, assetA)
     await repository.put('asset', assetB.id, assetB)
 
@@ -291,7 +291,7 @@ describe('cloud sync protocol upgrades', () => {
     })
 
     // 1. Paginated delta pull reports cursor-based determinate count across pages
-    await repository.setCloudSyncState({ cursor: 10, cloudMergeVersion: 2, bootstrapped: true, deviceId: 'dev-prog' })
+    await repository.setCloudSyncState({ cursor: 10, cloudMergeVersion: 3, bootstrapped: true, deviceId: 'dev-prog' })
     const pullUpdates: Array<{ message: string; count?: { done: number; total: number } }> = []
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       const parsed = new URL(url)
@@ -323,7 +323,7 @@ describe('cloud sync protocol upgrades', () => {
     ]))
 
     // 2. Snapshot pull uses backend totalItems for determinate progress
-    await repository.setCloudSyncState({ cursor: 0, cloudMergeVersion: 2, bootstrapped: true, deviceId: 'dev-prog' })
+    await repository.setCloudSyncState({ cursor: 0, cloudMergeVersion: 3, bootstrapped: true, deviceId: 'dev-prog' })
     const snapUpdates: Array<{ message: string; count?: { done: number; total: number } }> = []
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       const parsed = new URL(url)
@@ -353,5 +353,55 @@ describe('cloud sync protocol upgrades', () => {
       expect.objectContaining({ message: '正在合并到本机', count: { done: 1, total: 2 } }),
       expect.objectContaining({ message: '正在合并到本机', count: { done: 2, total: 2 } }),
     ]))
+  })
+
+  it('backfills mriModel entities via snapshot when upgrading from cloudMergeVersion 2', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    repository.setCloudSyncEnabled(true)
+    const timestamp = '2026-12-30T00:00:00.000Z'
+    const mriModel = {
+      id: 'mri-backfill-1',
+      schemaVersion: 1,
+      title: '2026-11-27 头颅与脊柱 3D 核磁模型',
+      studyDate: '2026-11-27',
+      scope: 'combined',
+      linkedRecordIds: ['rec-head-1'],
+      assets: {},
+      regions: [],
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    }
+    await repository.setCloudSyncState({ cursor: 10305, cloudMergeVersion: 2, bootstrapped: true, deviceId: 'dev-upgrade' })
+    const seenUrls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      seenUrls.push(url)
+      const parsed = new URL(url)
+      if (parsed.pathname.endsWith('/sync/status')) {
+        return Response.json({ serverCursor: 10305, hasChanges: Number(parsed.searchParams.get('cursor')) < 10305, behindCount: 1 })
+      }
+      if (parsed.pathname.endsWith('/sync/snapshot')) {
+        return Response.json({
+          items: [{ seq: 9001, kind: 'mriModel', id: mriModel.id, updatedAt: timestamp, deleted: false, payload: mriModel }],
+          serverCursor: 10305,
+          headCursor: 10305,
+          totalItems: 1,
+          hasMore: false,
+          nextCursor: null,
+        })
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    }))
+
+    const { checkCloudSyncStatus } = await import('../services/cloudSync')
+    const status = await checkCloudSyncStatus()
+    expect(status?.localCursor).toBe(0)
+    expect(status?.hasChanges).toBe(true)
+
+    const result = await synchronizeCloud()
+    expect(result.received).toBe(1)
+    expect(result.cursor).toBe(10305)
+    expect(seenUrls.some((u) => u.includes('/sync/snapshot'))).toBe(true)
+    expect(await repository.get('mriModel', mriModel.id)).toMatchObject({ id: mriModel.id, title: mriModel.title })
+    expect(await repository.getCloudSyncState()).toMatchObject({ cursor: 10305, cloudMergeVersion: 3 })
   })
 })

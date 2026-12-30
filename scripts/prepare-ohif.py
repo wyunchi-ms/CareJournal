@@ -437,8 +437,8 @@ def prepare(target):
             "\n            displaySets: examDisplaySets,"
             "\n            modalities,"
             "\n            onClick: () => bridge.toggleExamExpanded(exam.id),"
-            "\n            onClickThumbnail: (uid) => { if (!bridge.handleMri3dClick(uid)) onClickThumbnail(uid); },"
-            "\n            onDoubleClickThumbnail: (uid) => { if (!bridge.handleMri3dDoubleClick(uid)) onDoubleClickThumbnail(uid); },"
+            "\n            onClickThumbnail: (uid) => { bridge.handleThumbnailClick(uid, onClickThumbnail, onDoubleClickThumbnail); },"
+            "\n            onDoubleClickThumbnail: (uid) => { if (!bridge.handleMri3dDoubleClick(uid)) { onDoubleClickThumbnail(uid); bridge.collapseLeftPanelOnNarrow(); } },"
             "\n            onClickUntrack,"
             "\n            activeDisplaySetInstanceUIDs: activeUids,"
             "\n            'data-cy': 'thumbnail-list',"
@@ -474,8 +474,8 @@ def prepare(target):
             "        modalities: modalities,\n"
             "        isActive: isExpanded,\n"
             "        onClick: () => onClickStudy(studyInstanceUid),\n"
-            "        onClickThumbnail: (uid) => { if (!window.CareJournalOhif.handleMri3dClick(uid)) onClickThumbnail(uid); },\n"
-            "        onDoubleClickThumbnail: (uid) => { if (!window.CareJournalOhif.handleMri3dDoubleClick(uid)) onDoubleClickThumbnail(uid); },\n"
+            "        onClickThumbnail: (uid) => { window.CareJournalOhif.handleThumbnailClick(uid, onClickThumbnail, onDoubleClickThumbnail); },\n"
+            "        onDoubleClickThumbnail: (uid) => { if (!window.CareJournalOhif.handleMri3dDoubleClick(uid)) { onDoubleClickThumbnail(uid); window.CareJournalOhif.collapseLeftPanelOnNarrow(); } },\n"
             "        onClickUntrack: onClickUntrack,\n"
             "        activeDisplaySetInstanceUIDs: [...(activeDisplaySetInstanceUIDs || []), ...window.CareJournalOhif.activeMri3dUids()],",
         ),
@@ -509,6 +509,32 @@ def prepare(target):
             '        "data-is-active": isActive,\n'
             '        className: "relative flex h-full w-full min-w-[5px] flex-col"\n'
             '      }, /*#__PURE__*/react.createElement(ViewportComponent, {',
+        ),
+        (
+            '  }, props), /*#__PURE__*/react.createElement("div", {\n'
+            '    className: "relative h-[48px] items-center"\n'
+            '  }, /*#__PURE__*/react.createElement("div", {\n'
+            '    className: "absolute left-0 top-1/2 flex -translate-y-1/2 items-center"\n'
+            '  }, /*#__PURE__*/react.createElement("div", {\n'
+            '    className: classnames_default()(\'mr-3 inline-flex items-center\', isReturnEnabled && \'cursor-pointer\'),\n'
+            '    onClick: onClickReturn,\n'
+            '    "data-cy": "return-to-work-list"\n'
+            '  },',
+            '  }, props), /*#__PURE__*/react.createElement("div", {\n'
+            '    className: "relative h-[48px] items-center cj-ohif-header",\n'
+            '    "data-cj-ohif-header": "true"\n'
+            '  }, /*#__PURE__*/react.createElement("div", {\n'
+            '    className: "absolute left-0 top-1/2 flex -translate-y-1/2 items-center cj-ohif-header-left"\n'
+            '  }, react.createElement("button", {\n'
+            '    type: "button",\n'
+            '    className: "cj-mobile-studies-btn",\n'
+            '    "aria-label": "展开或收起序列与 3D 列表",\n'
+            '    onClick: () => window.CareJournalOhif.toggleLeftPanel()\n'
+            '  }, "☰ 序列"), /*#__PURE__*/react.createElement("div", {\n'
+            '    className: classnames_default()(\'mr-3 inline-flex items-center\', isReturnEnabled && \'cursor-pointer\'),\n'
+            '    onClick: onClickReturn,\n'
+            '    "data-cy": "return-to-work-list"\n'
+            '  },',
         ),
         (
             "  }))))))));\n}\n/* export default */ const components_Header_Header",

@@ -25,6 +25,8 @@ import { getBrowserCloudProfile, getBrowserCloudToken, lockBrowserCloud, resumeB
 import { normalizedEndpoint } from './cloudEndpoint'
 import { isDicomImage } from './dicomImage'
 
+export const CURRENT_CLOUD_MERGE_VERSION = 3
+
 interface CloudCredentials {
   endpoint: string
   username: string
@@ -1216,7 +1218,8 @@ async function pullPages(
 export async function checkCloudSyncStatus(): Promise<CloudSyncStatus | undefined> {
   try {
     const state = await repository.getCloudSyncState<CloudState>()
-    const localCursor = state?.cursor ?? 0
+    const needsMergeUpgrade = (state?.cloudMergeVersion ?? 0) < CURRENT_CLOUD_MERGE_VERSION
+    const localCursor = needsMergeUpgrade ? 0 : (state?.cursor ?? 0)
     const { endpoint, token } = await cloudSession()
     const result = await authenticatedJson<{ serverCursor?: number; hasChanges?: boolean; behindCount?: number }>(
       endpoint,
@@ -1272,11 +1275,14 @@ async function synchronizeCloudOnce(
     phase = '初始化本机数据'
     report({ message: '正在检查本机同步状态' })
     let state = await syncDeviceId()
-    if (state.cloudMergeVersion !== 2) {
-      phase = '检查旧版待上传变更'
-      report({ message: '正在核对旧版待上传变更' })
-      const pending = state.bootstrapped ? await repository.listCloudOutbox() : []
-      state = { ...state, cursor: 0, cloudMergeVersion: 2, recoveringLegacy: pending.length > 0 }
+    if (state.cloudMergeVersion !== CURRENT_CLOUD_MERGE_VERSION) {
+      const fromLegacyV1 = (state.cloudMergeVersion ?? 0) < 2
+      if (fromLegacyV1) {
+        phase = '检查旧版待上传变更'
+        report({ message: '正在核对旧版待上传变更' })
+      }
+      const pending = fromLegacyV1 && state.bootstrapped ? await repository.listCloudOutbox() : []
+      state = { ...state, cursor: 0, cloudMergeVersion: CURRENT_CLOUD_MERGE_VERSION, recoveringLegacy: pending.length > 0 }
       await repository.setCloudSyncState(state)
     }
     if (!state.bootstrapped) {

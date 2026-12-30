@@ -85,7 +85,7 @@ describe('browser cloud profiles', () => {
       return originals(url)
     })
     vi.stubGlobal('fetch', fetch)
-    await repository.setCloudSyncState({ cursor: 8, cloudMergeVersion: 2, bootstrapped: true, deviceId: 'test' })
+    await repository.setCloudSyncState({ cursor: 8, cloudMergeVersion: 3, bootstrapped: true, deviceId: 'test' })
     await repository.put('asset', first.assetId!, { ...first, id: first.assetId, pendingSync: true })
     await repository.put('asset', second.assetId!, { ...second, id: second.assetId, pendingSync: true })
     await repository.put('record', 'dicom-record', { images: [first, second, first] })

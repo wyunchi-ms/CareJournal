@@ -2,6 +2,15 @@
 
 const assetBase = new URL('./', window.location.href).href
 const narrowScreen = window.matchMedia('(max-width: 760px)').matches
+const narrowPanelConfig = {
+  routes: {
+    0: { layoutInstance: { props: {
+      leftPanelClosed: { $set: true },
+      rightPanelClosed: { $set: true },
+      rightPanels: { $set: [] },
+    } } },
+  },
+}
 console.time('scriptToView')
 window.PUBLIC_URL = assetBase
 window.config = {
@@ -14,14 +23,8 @@ window.config = {
   extensions: [],
   modes: [],
   modesConfiguration: narrowScreen ? {
-    '@ohif/mode-longitudinal': {
-      routes: {
-        0: { layoutInstance: { props: {
-          leftPanelClosed: { $set: true },
-          rightPanelClosed: { $set: true },
-        } } },
-      },
-    },
+    '@ohif/mode-basic': narrowPanelConfig,
+    '@ohif/mode-longitudinal': narrowPanelConfig,
   } : {},
   customizationService: { 'ohif.captureViewportModal': { enabled: false } },
   dataSources: [{
@@ -577,11 +580,46 @@ window.CareJournalOhif = {
     }
     return false
   },
+  toggleLeftPanel() {
+    const toggle = document.querySelector('[data-cy="side-panel-header-left"]')
+    if (toggle && typeof toggle.click === 'function') {
+      toggle.click()
+      window.requestAnimationFrame(syncViewportsToParent)
+    }
+  },
+  collapseLeftPanelOnNarrow() {
+    if (!window.matchMedia?.('(max-width: 760px)')?.matches) return
+    if (!document.querySelector('[data-cy="studyBrowser-panel"]')) return
+    const toggle = document.querySelector('[data-cy="side-panel-header-left"]')
+    if (toggle && typeof toggle.click === 'function') {
+      toggle.click()
+      window.requestAnimationFrame(syncViewportsToParent)
+    }
+  },
+  handleThumbnailClick(displaySetInstanceUID, onClickThumbnail, onDoubleClickThumbnail) {
+    const isTouchOrNarrow = Boolean(
+      window.matchMedia?.('(pointer: coarse)')?.matches || window.matchMedia?.('(max-width: 760px)')?.matches,
+    )
+    if (window.CareJournalOhif.isMri3dUid(displaySetInstanceUID)) {
+      if (isTouchOrNarrow) {
+        window.CareJournalOhif.handleMri3dDoubleClick(displaySetInstanceUID)
+      }
+      return true
+    }
+    if (isTouchOrNarrow && typeof onDoubleClickThumbnail === 'function') {
+      window.CareJournalOhif.handleMri3dDoubleClick(displaySetInstanceUID)
+      onDoubleClickThumbnail(displaySetInstanceUID)
+      window.CareJournalOhif.collapseLeftPanelOnNarrow()
+      return true
+    }
+    if (typeof onClickThumbnail === 'function') onClickThumbnail(displaySetInstanceUID)
+    return false
+  },
   handleMri3dClick(displaySetInstanceUID) {
     if (!window.CareJournalOhif.isMri3dUid(displaySetInstanceUID)) return false
     // Touch screens (Android / HarmonyOS phones & tablets) lack HTML5 drag-and-drop;
     // open the 3D model directly into the active viewport on single tap.
-    if (window.matchMedia?.('(pointer: coarse)')?.matches) {
+    if (window.matchMedia?.('(pointer: coarse)')?.matches || window.matchMedia?.('(max-width: 760px)')?.matches) {
       window.CareJournalOhif.handleMri3dDoubleClick(displaySetInstanceUID)
     }
     return true
@@ -592,7 +630,9 @@ window.CareJournalOhif = {
       || (state?.viewports ? [...state.viewports.keys()][0] : undefined)
     if (window.CareJournalOhif.isMri3dUid(displaySetInstanceUID)) {
       if (!targetViewportId) return false
-      return window.CareJournalOhif.handleMri3dDrop(targetViewportId, displaySetInstanceUID)
+      const assigned = window.CareJournalOhif.handleMri3dDrop(targetViewportId, displaySetInstanceUID)
+      window.CareJournalOhif.collapseLeftPanelOnNarrow()
+      return assigned
     }
     if (targetViewportId && activeMri3dViewports.delete(targetViewportId)) {
       emitMri3dChange()
@@ -623,6 +663,22 @@ window.CareJournalOhif = {
         if (gridService.EVENTS.GRID_STATE_CHANGED) gridService.subscribe(gridService.EVENTS.GRID_STATE_CHANGED, onGridEvent)
       }
       window.addEventListener('resize', () => window.requestAnimationFrame(syncViewportsToParent))
+      if (!window.__cjMobileDrawerDismissBound) {
+        window.__cjMobileDrawerDismissBound = true
+        document.addEventListener('pointerdown', (event) => {
+          if (!window.matchMedia?.('(max-width: 760px)')?.matches) return
+          const drawerPanel = document.querySelector('[data-panel]:has([data-cy="studyBrowser-panel"])')
+          if (!drawerPanel) return
+          const target = event.target
+          if (target instanceof Element && (drawerPanel.contains(target) || target.closest('.cj-mobile-studies-btn'))) {
+            return
+          }
+          event.stopPropagation()
+          event.preventDefault()
+          window.CareJournalOhif.collapseLeftPanelOnNarrow()
+        }, true)
+      }
+      window.CareJournalOhif.collapseLeftPanelOnNarrow()
       openRoute()
       notify('opened')
       syncViewportsToParent()
