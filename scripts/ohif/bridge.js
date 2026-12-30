@@ -104,7 +104,16 @@ function syncViewportsToParent() {
     }
   }
   if (changed) emitMri3dChange()
-  port.postMessage({ type: 'mri3d-viewports', viewportIds })
+  const viewportRects = {}
+  for (const vpId of viewportIds) {
+    const escaped = vpId.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    const el = document.querySelector(`[data-viewport-id="${escaped}"]`)
+    if (el && typeof el.getBoundingClientRect === 'function') {
+      const r = el.getBoundingClientRect()
+      viewportRects[vpId] = { left: r.left, top: r.top, width: r.width, height: r.height }
+    }
+  }
+  port.postMessage({ type: 'mri3d-viewports', viewportIds, viewportRects })
 }
 
 function createFileStream(initialExamId, initialTotal, concurrency) {
@@ -558,6 +567,7 @@ window.CareJournalOhif = {
       }
       activeMri3dViewports.set(viewportId, modelId)
       emitMri3dChange()
+      syncViewportsToParent()
       port?.postMessage({ type: 'mri3d-assign', viewportId, modelId })
       return true
     }
@@ -566,6 +576,15 @@ window.CareJournalOhif = {
       port?.postMessage({ type: 'mri3d-clear', viewportId })
     }
     return false
+  },
+  handleMri3dClick(displaySetInstanceUID) {
+    if (!window.CareJournalOhif.isMri3dUid(displaySetInstanceUID)) return false
+    // Touch screens (Android / HarmonyOS phones & tablets) lack HTML5 drag-and-drop;
+    // open the 3D model directly into the active viewport on single tap.
+    if (window.matchMedia?.('(pointer: coarse)')?.matches) {
+      window.CareJournalOhif.handleMri3dDoubleClick(displaySetInstanceUID)
+    }
+    return true
   },
   handleMri3dDoubleClick(displaySetInstanceUID) {
     const state = gridService?.getState?.()
@@ -603,6 +622,7 @@ window.CareJournalOhif = {
         if (gridService.EVENTS.LAYOUT_CHANGED) gridService.subscribe(gridService.EVENTS.LAYOUT_CHANGED, onGridEvent)
         if (gridService.EVENTS.GRID_STATE_CHANGED) gridService.subscribe(gridService.EVENTS.GRID_STATE_CHANGED, onGridEvent)
       }
+      window.addEventListener('resize', () => window.requestAnimationFrame(syncViewportsToParent))
       openRoute()
       notify('opened')
       syncViewportsToParent()

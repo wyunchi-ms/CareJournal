@@ -437,7 +437,7 @@ def prepare(target):
             "\n            displaySets: examDisplaySets,"
             "\n            modalities,"
             "\n            onClick: () => bridge.toggleExamExpanded(exam.id),"
-            "\n            onClickThumbnail: (uid) => { if (!bridge.isMri3dUid(uid)) onClickThumbnail(uid); },"
+            "\n            onClickThumbnail: (uid) => { if (!bridge.handleMri3dClick(uid)) onClickThumbnail(uid); },"
             "\n            onDoubleClickThumbnail: (uid) => { if (!bridge.handleMri3dDoubleClick(uid)) onDoubleClickThumbnail(uid); },"
             "\n            onClickUntrack,"
             "\n            activeDisplaySetInstanceUIDs: activeUids,"
@@ -474,7 +474,7 @@ def prepare(target):
             "        modalities: modalities,\n"
             "        isActive: isExpanded,\n"
             "        onClick: () => onClickStudy(studyInstanceUid),\n"
-            "        onClickThumbnail: (uid) => { if (!window.CareJournalOhif.isMri3dUid(uid)) onClickThumbnail(uid); },\n"
+            "        onClickThumbnail: (uid) => { if (!window.CareJournalOhif.handleMri3dClick(uid)) onClickThumbnail(uid); },\n"
             "        onDoubleClickThumbnail: (uid) => { if (!window.CareJournalOhif.handleMri3dDoubleClick(uid)) onDoubleClickThumbnail(uid); },\n"
             "        onClickUntrack: onClickUntrack,\n"
             "        activeDisplaySetInstanceUIDs: [...(activeDisplaySetInstanceUIDs || []), ...window.CareJournalOhif.activeMri3dUids()],",

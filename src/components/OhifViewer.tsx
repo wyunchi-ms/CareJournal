@@ -121,6 +121,7 @@ function OhifStudy({ initialImages, initialExamId, archiveExams, catalog, modalI
   const [layoutTick, setLayoutTick] = useState(0)
   const [thumbTick, setThumbTick] = useState(0)
   const [viewportHosts, setViewportHosts] = useState<Record<string, { host: HTMLDivElement; doc: Document }>>({})
+  const [viewportRects, setViewportRects] = useState<Record<string, { left: number; top: number; width: number; height: number }>>({})
   const hostsRef = useRef<Record<string, HTMLDivElement>>({})
   const viewerUrl = isHarmonyPlatform()
     ? new URL('https://carejournal-ohif.invalid/index.html?stream=4#/localbasic')
@@ -265,16 +266,6 @@ function OhifStudy({ initialImages, initialExamId, archiveExams, catalog, modalI
           return
         }
         if (data?.type === 'mri3d-assign' && typeof data.viewportId === 'string' && typeof data.modelId === 'string') {
-          let sameOriginAccessible = false
-          try {
-            sameOriginAccessible = Boolean(frame.current?.contentDocument)
-          } catch {
-            sameOriginAccessible = false
-          }
-          if (!sameOriginAccessible) {
-            connection.postMessage({ type: 'mri3d-clear', viewportId: data.viewportId })
-            return
-          }
           setViewportAssignments((prev) => {
             const next: Record<string, string> = {}
             for (const [vpId, assignedModelId] of Object.entries(prev)) {
@@ -297,6 +288,9 @@ function OhifStudy({ initialImages, initialExamId, archiveExams, catalog, modalI
         }
         if (data?.type === 'mri3d-viewports' && Array.isArray(data.viewportIds)) {
           const valid = new Set<string>(data.viewportIds.filter((id: unknown): id is string => typeof id === 'string'))
+          if (data.viewportRects && typeof data.viewportRects === 'object') {
+            setViewportRects(data.viewportRects as Record<string, { left: number; top: number; width: number; height: number }>)
+          }
           setViewportAssignments((prev) => {
             let changed = false
             const next: Record<string, string> = {}
@@ -421,6 +415,48 @@ function OhifStudy({ initialImages, initialExamId, archiveExams, catalog, modalI
               : <span className="pdf-preview-status" role="status"><span className="spinner" />正在启动 OHIF…</span>}
           </div>
         </div>}
+        {Object.entries(viewportAssignments).map(([viewportId, modelId]) => {
+          if (viewportHosts[viewportId]) return null
+          const model = allModels.find((m) => m.id === modelId)
+          const rect = viewportRects[viewportId]
+          if (!model || !rect || rect.width < 24 || rect.height < 24) return null
+          return (
+            <div
+              key={`mri3d-overlay-${viewportId}`}
+              className="cj-mri3d-viewport-host cj-mri3d-cross-origin-host"
+              style={{
+                position: 'absolute',
+                left: `${rect.left}px`,
+                top: `${rect.top}px`,
+                width: `${rect.width}px`,
+                height: `${rect.height}px`,
+                zIndex: 6,
+              }}
+            >
+              <Suspense fallback={<div className="cj-mri3d-status"><span className="cj-mri3d-spinner" /><span>正在初始化 3D 视窗…</span></div>}>
+                <Mri3dViewportPane
+                  key={`${viewportId}:${model.id}`}
+                  model={model}
+                  portalDocument={document}
+                  onSyncPoint={(payload) => {
+                    portRef.current?.postMessage({
+                      type: 'mri3d-sync-point',
+                      sourceViewportId: viewportId,
+                      ...payload,
+                    })
+                  }}
+                  onSyncCamera={(payload) => {
+                    portRef.current?.postMessage({
+                      type: 'mri3d-sync-camera',
+                      sourceViewportId: viewportId,
+                      ...payload,
+                    })
+                  }}
+                />
+              </Suspense>
+            </div>
+          )
+        })}
       </div>
       {Object.entries(viewportAssignments).map(([viewportId, modelId]) => {
         const entry = viewportHosts[viewportId]
