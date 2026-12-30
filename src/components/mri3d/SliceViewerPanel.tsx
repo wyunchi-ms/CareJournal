@@ -1,7 +1,11 @@
-import { ChevronLeft, ChevronRight, Grid2x2, Layers, RefreshCw, Square } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Grid2x2, Layers, Maximize2, RefreshCw, Square } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import type { Mri3dMarkerData, Mri3dRegionSummary, Mri3dSeriesSummary, Mri3dSliceSeriesData } from '../../types'
-import { projectWorldPointToSlice, unprojectSlicePixelToWorld } from '../../services/mri3dProtocol'
+import { unprojectSlicePixelToWorld } from '../../services/mri3dProtocol'
+import { RegionExplanationPopover, type RegionPopoverAnchor } from './RegionPopover'
+import { SliceLightboxModal } from './SliceLightboxModal'
+import { SliceOverlaySvg } from './SliceOverlaySvg'
+import { buildSliceOverlays, clientPointToSlicePixel, planeLabel } from './sliceOverlayUtils'
 
 export interface SliceClickPayload {
   series: Mri3dSliceSeriesData
@@ -25,6 +29,8 @@ export interface SliceViewerPanelProps {
   markers: Mri3dMarkerData[]
   regions: Mri3dRegionSummary[]
   selectedRegionId: string | null
+  enlargedSeriesId?: string | null
+  onEnlargedSeriesChange?: (seriesId: string | null) => void
   onSelectSeries: (seriesId: string) => void
   onChangeSliceIndex: (nextIndex: number, seriesId?: string) => void
   onSelectRegion: (regionId: string) => void
@@ -34,38 +40,6 @@ export interface SliceViewerPanelProps {
 }
 
 type PairedCompareMode = 'fused' | 'head' | 'spine'
-
-function planeLabel(plane?: Mri3dSeriesSummary['plane']): string {
-  if (plane === 'axial') return '轴位'
-  if (plane === 'sagittal') return '矢状位'
-  if (plane === 'coronal') return '冠状位'
-  if (plane === 'paired') return '配对对比'
-  return ''
-}
-
-/**
- * Computes exact pixel coordinates inside an `object-fit: contain` image box.
- */
-function clientPointToSlicePixel(
-  event: React.MouseEvent<HTMLElement>,
-  width: number,
-  height: number,
-): { x: number; y: number } | null {
-  const rect = event.currentTarget.getBoundingClientRect()
-  if (rect.width <= 0 || rect.height <= 0 || width <= 0 || height <= 0) return null
-  const scale = Math.min(rect.width / width, rect.height / height)
-  const drawW = width * scale
-  const drawH = height * scale
-  const offsetX = (rect.width - drawW) / 2
-  const offsetY = (rect.height - drawH) / 2
-  const localX = event.clientX - rect.left - offsetX
-  const localY = event.clientY - rect.top - offsetY
-  if (localX < 0 || localX > drawW || localY < 0 || localY > drawH) return null
-  return {
-    x: Math.max(0, Math.min(width - 1, localX / scale)),
-    y: Math.max(0, Math.min(height - 1, localY / scale)),
-  }
-}
 
 export function SliceViewerPanel({
   seriesList,
@@ -81,6 +55,8 @@ export function SliceViewerPanel({
   markers,
   regions,
   selectedRegionId,
+  enlargedSeriesId: controlledEnlargedSeriesId,
+  onEnlargedSeriesChange,
   onSelectSeries,
   onChangeSliceIndex,
   onSelectRegion,
@@ -92,7 +68,23 @@ export function SliceViewerPanel({
   const [showOverlays, setShowOverlays] = useState(true)
   const hasMultiAngle = multiAngleSeriesIds.length > 1
   const [layoutPref, setLayoutPref] = useState<'multi' | 'single' | null>(null)
+  const [internalEnlargedSeriesId, setInternalEnlargedSeriesId] = useState<string | null>(null)
+  const [hoveredRegion, setHoveredRegion] = useState<RegionPopoverAnchor | null>(null)
+  const [pinnedRegion, setPinnedRegion] = useState<RegionPopoverAnchor | null>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
+
+  const enlargedSeriesId = controlledEnlargedSeriesId !== undefined ? controlledEnlargedSeriesId : internalEnlargedSeriesId
+  const setEnlargedSeriesId = (next: string | null) => {
+    if (onEnlargedSeriesChange) onEnlargedSeriesChange(next)
+    else setInternalEnlargedSeriesId(next)
+  }
+
+  const openEnlargedSeries = (sid: string) => {
+    setHoveredRegion(null)
+    setPinnedRegion(null)
+    onSelectSeries(sid)
+    setEnlargedSeriesId(sid)
+  }
 
   const layoutMode: 'multi' | 'single' = hasMultiAngle ? (layoutPref ?? 'multi') : 'single'
 
@@ -115,56 +107,18 @@ export function SliceViewerPanel({
     return activeSliceData.frames[safeIndex] ?? ''
   }, [activeSliceData, compareMode, safeIndex, totalFrames])
 
-  const buildOverlays = (series: Mri3dSliceSeriesData, idx: number) => {
-    const contours: Array<{ regionId: string; color: string; pointsAttr: string }> = []
-    if (series.projections && showOverlays) {
-      for (const proj of series.projections) {
-        if (proj.sliceIndex !== idx || !proj.contour || proj.contour.length < 3) continue
-        const color = proj.color || regions.find((r) => r.id === proj.regionId)?.color || '#ef4444'
-        contours.push({
-          regionId: proj.regionId,
-          color,
-          pointsAttr: proj.contour.map((pt) => `${pt[0].toFixed(1)},${pt[1].toFixed(1)}`).join(' '),
-        })
-      }
-    }
-
-    const stepMm = Math.max(1, Math.hypot(series.dz[0], series.dz[1], series.dz[2]))
-    const nearThresholdMm = Math.max(10, stepMm * 2.5)
-    const projMarkers = (showOverlays && markers.length > 0)
-      ? markers
-          .map((marker) => {
-            const proj = projectWorldPointToSlice(series, marker.point, idx)
-            const inFrame = proj.x >= -10 && proj.x <= series.width + 10 && proj.y >= -10 && proj.y <= series.height + 10
-            return {
-              ...marker,
-              px: proj.x,
-              py: proj.y,
-              isNear: proj.planeDistanceMm <= nearThresholdMm,
-              inFrame,
-            }
-          })
-          .filter((item) => item.inFrame && (item.isNear || item.regionId === selectedRegionId))
-      : []
-
-    let focusCrosshair: { px: number; py: number; isNear: boolean } | null = null
-    if (focusWorldPoint) {
-      const proj = projectWorldPointToSlice(series, focusWorldPoint, idx)
-      if (proj.x >= 0 && proj.x <= series.width && proj.y >= 0 && proj.y <= series.height) {
-        focusCrosshair = {
-          px: proj.x,
-          py: proj.y,
-          isNear: proj.planeDistanceMm <= Math.max(12, stepMm * 3),
-        }
-      }
-    }
-
-    return { contours, projMarkers, focusCrosshair }
-  }
-
   const singleOverlays = useMemo(
-    () => (activeSliceData ? buildOverlays(activeSliceData, safeIndex) : { contours: [], projMarkers: [], focusCrosshair: null }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    () => (activeSliceData
+      ? buildSliceOverlays({
+          series: activeSliceData,
+          sliceIndex: safeIndex,
+          showOverlays,
+          markers,
+          regions,
+          selectedRegionId,
+          focusWorldPoint,
+        })
+      : { contours: [], projMarkers: [], focusCrosshair: null }),
     [activeSliceData, safeIndex, showOverlays, markers, regions, selectedRegionId, focusWorldPoint],
   )
 
@@ -173,8 +127,15 @@ export function SliceViewerPanel({
     series: Mri3dSliceSeriesData,
     idx: number,
   ) => {
+    setPinnedRegion(null)
     if (!onClickSlicePoint) return
-    const pt = clientPointToSlicePixel(event, series.width, series.height)
+    const pt = clientPointToSlicePixel(
+      event.clientX,
+      event.clientY,
+      event.currentTarget.getBoundingClientRect(),
+      series.width,
+      series.height,
+    )
     if (!pt) return
     const worldPoint = unprojectSlicePixelToWorld(series, pt.x, pt.y, idx)
     onClickSlicePoint({
@@ -220,106 +181,15 @@ export function SliceViewerPanel({
     )
   }
 
-  const renderSvgOverlay = (
-    series: Mri3dSliceSeriesData,
-    overlays: ReturnType<typeof buildOverlays>,
-    showSeam: boolean,
-  ) => (
-    <svg
-      className="mri3d-slice-svg"
-      viewBox={`0 0 ${series.width} ${series.height}`}
-      preserveAspectRatio="xMidYMid meet"
-      aria-hidden="true"
-    >
-      {showSeam && series.pairedLines?.map((line, index) => (
-        <line
-          key={`seam-${index}`}
-          x1={line.x1}
-          y1={line.y1}
-          x2={line.x2}
-          y2={line.y2}
-          stroke={line.color || '#38bdf8'}
-          strokeWidth={Math.max(1, series.width * 0.004)}
-          strokeDasharray="4 3"
-          opacity={0.75}
-        />
-      ))}
-
-      {overlays.contours.map((contour, index) => {
-        const selected = contour.regionId === selectedRegionId
-        return (
-          <polygon
-            key={`contour-${contour.regionId}-${index}`}
-            points={contour.pointsAttr}
-            fill={contour.color}
-            fillOpacity={selected ? 0.34 : 0.16}
-            stroke={contour.color}
-            strokeWidth={selected ? Math.max(1.8, series.width * 0.008) : Math.max(1, series.width * 0.0045)}
-            className="mri3d-slice-hit"
-            onClick={(event) => {
-              event.stopPropagation()
-              onSelectRegion(contour.regionId)
-            }}
-          />
-        )
-      })}
-
-      {overlays.projMarkers.map((marker) => {
-        const selected = marker.regionId === selectedRegionId
-        const radius = Math.max(3, series.width * (selected ? 0.022 : 0.015))
-        return (
-          <g
-            key={`marker-${marker.id}`}
-            className="mri3d-slice-hit"
-            opacity={marker.isNear ? 1 : 0.5}
-            onClick={(event) => {
-              event.stopPropagation()
-              onSelectRegion(marker.regionId)
-            }}
-          >
-            <circle
-              cx={marker.px}
-              cy={marker.py}
-              r={radius}
-              fill="none"
-              stroke={marker.color}
-              strokeWidth={Math.max(1.2, series.width * 0.005)}
-            />
-          </g>
-        )
-      })}
-
-      {overlays.focusCrosshair && (
-        <g opacity={overlays.focusCrosshair.isNear ? 0.95 : 0.55}>
-          <line
-            x1={0}
-            y1={overlays.focusCrosshair.py}
-            x2={series.width}
-            y2={overlays.focusCrosshair.py}
-            stroke="#38bdf8"
-            strokeWidth={Math.max(0.8, series.width * 0.0032)}
-            strokeDasharray="4 3"
-          />
-          <line
-            x1={overlays.focusCrosshair.px}
-            y1={0}
-            x2={overlays.focusCrosshair.px}
-            y2={series.height}
-            stroke="#38bdf8"
-            strokeWidth={Math.max(0.8, series.width * 0.0032)}
-            strokeDasharray="4 3"
-          />
-          <circle
-            cx={overlays.focusCrosshair.px}
-            cy={overlays.focusCrosshair.py}
-            r={Math.max(3.5, series.width * 0.02)}
-            fill="none"
-            stroke="#38bdf8"
-            strokeWidth={Math.max(1.2, series.width * 0.005)}
-          />
-        </g>
-      )}
-    </svg>
+  const activePopoverAnchor = !enlargedSeriesId
+    ? (hoveredRegion
+        ? (pinnedRegion && pinnedRegion.regionId === hoveredRegion.regionId ? pinnedRegion : hoveredRegion)
+        : pinnedRegion)
+    : null
+  const activePopoverPinned = Boolean(
+    activePopoverAnchor && pinnedRegion && activePopoverAnchor.regionId === pinnedRegion.regionId && !hoveredRegion,
+  ) || Boolean(
+    !enlargedSeriesId && hoveredRegion && pinnedRegion && hoveredRegion.regionId === pinnedRegion.regionId,
   )
 
   return (
@@ -335,6 +205,18 @@ export function SliceViewerPanel({
           )}
         </div>
         <div className="mri3d-slice-header-actions">
+          {layoutMode === 'single' && activeSeriesId && (
+            <button
+              type="button"
+              className="mri3d-mini-btn"
+              onClick={() => openEnlargedSeries(activeSeriesId)}
+              aria-label="放大查看当前切片"
+              title="放大查看当前切片（支持缩放、拖动与重点区域说明）"
+            >
+              <Maximize2 aria-hidden="true" />
+              <span>放大</span>
+            </button>
+          )}
           {hasMultiAngle && (
             <button
               type="button"
@@ -370,7 +252,17 @@ export function SliceViewerPanel({
               : 0
             const frameSrc = data?.frames[idx] ?? ''
             const isActive = sid === activeSeriesId
-            const overlays = data ? buildOverlays(data, idx) : null
+            const overlays = data
+              ? buildSliceOverlays({
+                  series: data,
+                  sliceIndex: idx,
+                  showOverlays,
+                  markers,
+                  regions,
+                  selectedRegionId,
+                  focusWorldPoint,
+                })
+              : null
             const plane = planeLabel(data?.plane ?? meta?.plane) || meta?.name || sid
 
             return (
@@ -389,16 +281,35 @@ export function SliceViewerPanel({
                     <strong>{plane}</strong>
                     {meta?.name && meta.name !== plane && <small>{meta.name}</small>}
                   </button>
-                  {count > 0 && (
-                    <span className="mri3d-slice-counter tabular-nums">
-                      {idx + 1}/{count}
-                    </span>
-                  )}
+                  <div className="mri3d-angle-head-right">
+                    {count > 0 && (
+                      <span className="mri3d-slice-counter tabular-nums">
+                        {idx + 1}/{count}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="mri3d-expand-btn"
+                      aria-label={`放大查看${plane}`}
+                      title={`放大查看${plane}（支持滚轮缩放、拖动和重点区域解释）`}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        openEnlargedSeries(sid)
+                      }}
+                    >
+                      <Maximize2 aria-hidden="true" />
+                      <span>放大</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div
                   className="mri3d-angle-stage"
                   onClick={() => onSelectSeries(sid)}
+                  onDoubleClick={(event) => {
+                    event.stopPropagation()
+                    openEnlargedSeries(sid)
+                  }}
                 >
                   {!data && (
                     <div className="mri3d-slice-status" role="status">
@@ -421,7 +332,19 @@ export function SliceViewerPanel({
                         draggable={false}
                         onLoad={(event) => handleImageLoad(data, idx, event.currentTarget, `${data.id}:fused:${idx}`)}
                       />
-                      {renderSvgOverlay(data, overlays, false)}
+                      <SliceOverlaySvg
+                        series={data}
+                        overlays={overlays}
+                        showSeam={false}
+                        selectedRegionId={selectedRegionId}
+                        hoveredRegionId={hoveredRegion?.regionId ?? null}
+                        onHoverRegion={setHoveredRegion}
+                        onClickRegion={(anchor) => {
+                          onSelectSeries(sid)
+                          onSelectRegion(anchor.regionId)
+                          setPinnedRegion(anchor)
+                        }}
+                      />
                     </div>
                   )}
                 </div>
@@ -499,6 +422,9 @@ export function SliceViewerPanel({
             onWheel={(event) => {
               if (activeSeriesId) handleWheelForSeries(event, activeSeriesId, safeIndex, totalFrames)
             }}
+            onDoubleClick={() => {
+              if (activeSeriesId) openEnlargedSeries(activeSeriesId)
+            }}
           >
             {loading && (
               <div className="mri3d-slice-status" role="status">
@@ -522,7 +448,7 @@ export function SliceViewerPanel({
               <div
                 className="mri3d-slice-canvas-wrap interactive"
                 onClick={(event) => handleSliceClick(event, activeSliceData, safeIndex)}
-                title="点击片子任意位置可同步定位 3D 视角"
+                title="点击片子任意位置可同步定位 3D 视角；双击可放大查看"
               >
                 <img
                   ref={imgRef}
@@ -532,7 +458,32 @@ export function SliceViewerPanel({
                   draggable={false}
                   onLoad={(event) => handleImageLoad(activeSliceData, safeIndex, event.currentTarget, versionKey)}
                 />
-                {renderSvgOverlay(activeSliceData, singleOverlays, compareMode === 'fused')}
+                <SliceOverlaySvg
+                  series={activeSliceData}
+                  overlays={singleOverlays}
+                  showSeam={compareMode === 'fused'}
+                  selectedRegionId={selectedRegionId}
+                  hoveredRegionId={hoveredRegion?.regionId ?? null}
+                  onHoverRegion={setHoveredRegion}
+                  onClickRegion={(anchor) => {
+                    onSelectRegion(anchor.regionId)
+                    setPinnedRegion(anchor)
+                  }}
+                />
+                {activeSeriesId && (
+                  <button
+                    type="button"
+                    className="mri3d-stage-expand-fab"
+                    aria-label="全屏放大查看切片"
+                    title="全屏放大查看（支持缩放、拖动与重点区域说明）"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      openEnlargedSeries(activeSeriesId)
+                    }}
+                  >
+                    <Maximize2 aria-hidden="true" />
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -572,6 +523,52 @@ export function SliceViewerPanel({
             </div>
           )}
         </>
+      )}
+
+      <RegionExplanationPopover
+        anchor={activePopoverAnchor}
+        pinned={activePopoverPinned}
+        regions={regions}
+        markers={markers}
+        seriesList={seriesList}
+        onClose={() => setPinnedRegion(null)}
+        onOpenReferenceSlice={(targetSeriesId, targetSliceIndex) => {
+          setPinnedRegion(null)
+          onSelectSeries(targetSeriesId)
+          if (typeof targetSliceIndex === 'number' && targetSliceIndex >= 0) {
+            onChangeSliceIndex(targetSliceIndex, targetSeriesId)
+          }
+          setEnlargedSeriesId(targetSeriesId)
+        }}
+        referenceActionLabel="放大参考层"
+      />
+
+      {enlargedSeriesId && (
+        <SliceLightboxModal
+          seriesId={enlargedSeriesId}
+          seriesList={seriesList}
+          sliceDataMap={sliceDataMap}
+          sliceIndices={sliceIndices}
+          fallbackSliceData={activeSliceData}
+          fallbackSliceIndex={safeIndex}
+          focusWorldPoint={focusWorldPoint}
+          showOverlays={showOverlays}
+          loading={loading}
+          error={error}
+          markers={markers}
+          regions={regions}
+          selectedRegionId={selectedRegionId}
+          onToggleOverlays={setShowOverlays}
+          onSelectSeries={(nextId) => {
+            onSelectSeries(nextId)
+            setEnlargedSeriesId(nextId)
+          }}
+          onChangeSliceIndex={(nextIndex, sid) => onChangeSliceIndex(nextIndex, sid)}
+          onSelectRegion={onSelectRegion}
+          onClickSlicePoint={onClickSlicePoint}
+          onRetry={onRetry}
+          onClose={() => setEnlargedSeriesId(null)}
+        />
       )}
     </div>
   )

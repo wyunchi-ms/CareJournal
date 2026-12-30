@@ -509,7 +509,11 @@ async function browserAsset(request: HttpRequest, path: string): Promise<HttpRes
     body,
     headers: {
       'content-type': contentType,
-      'cache-control': file === 'index.html' || file === 'sw.js' ? 'no-cache' : file.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=3600',
+      'cache-control': file === 'index.html' || file === 'sw.js' || file.endsWith('/index.html')
+        ? 'no-cache'
+        : file.startsWith('assets/')
+          ? 'public, max-age=31536000, immutable'
+          : 'public, max-age=3600',
       'referrer-policy': 'no-referrer',
       'x-content-type-options': 'nosniff',
       'x-robots-tag': 'noindex, nofollow',

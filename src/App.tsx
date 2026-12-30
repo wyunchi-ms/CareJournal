@@ -18,6 +18,7 @@ import { addHarmonyEventListener, getHarmonyBridge, isHarmonyPlatform } from './
 import { LocaleSetup } from './components/LocaleSetup'
 import { getBrowserCloudProfile } from './services/browserCloudProfile'
 import { installMobileKeyboardTracking } from './utils/mobileKeyboard'
+import { APP_VERSION_LABEL, APP_VERSION_SHORT } from './version'
 
 const navItems = [
   { path: '/chemotherapy-templates', label: '方案', icon: ClipboardList },
@@ -51,9 +52,9 @@ function Navigation({ onNavigate }: { onNavigate: (path: string) => void }) {
 
   return (
     <nav className="app-nav" aria-label={preferences.locale.language === 'en' ? 'Main navigation' : preferences.locale.language === 'zh-TW' ? '主導覽' : '主导航'}>
-      <div className="brand">
+      <div className="brand" title={`病程记 ${APP_VERSION_LABEL}`}>
         <span className="brand-mark"><Activity aria-hidden="true" /></span>
-        <span><strong>病程记</strong><small>CareJournal</small></span>
+        <span><strong>病程记</strong><small>CareJournal · {APP_VERSION_SHORT}</small></span>
       </div>
       <div className="nav-items">
         <span className={`nav-selection nav-selection-${activeIndex}`} aria-hidden="true" />

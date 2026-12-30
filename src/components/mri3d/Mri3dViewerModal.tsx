@@ -19,12 +19,15 @@ import {
 } from '../../services/mri3dProtocol'
 import { recordDisplayTitle } from '../../services/recordDisplay'
 import type { ExamRecord, Mri3dModel, Mri3dRegionSummary, Mri3dScope, Mri3dSeriesSummary, Mri3dSliceSeriesData } from '../../types'
+import { APP_VERSION_LABEL } from '../../version'
 import { isTopModal, registerModal, unregisterModal } from '../modalStack'
+import { RegionExplanationPopover, type RegionPopoverAnchor } from './RegionPopover'
 import { SliceViewerPanel, type SliceClickPayload } from './SliceViewerPanel'
 import {
   Mri3dWebGLEngine,
   WebGLUnavailableError,
   type CameraViewInfo,
+  type HoveredRegionInfo,
   type PickedWorldPoint,
   type ProjectedFocusPoint,
   type ProjectedMarker,
@@ -66,6 +69,9 @@ export default function Mri3dViewerModal({
   const [showHighlights, setShowHighlights] = useState(true)
   const [showSlicePlane, setShowSlicePlane] = useState(true)
   const [selectedRegionId, setSelectedRegionId] = useState<string | null>(null)
+  const [hovered3dRegion, setHovered3dRegion] = useState<RegionPopoverAnchor | null>(null)
+  const [pinned3dRegion, setPinned3dRegion] = useState<RegionPopoverAnchor | null>(null)
+  const [enlargedSeriesId, setEnlargedSeriesId] = useState<string | null>(null)
   const [focusWorldPoint, setFocusWorldPoint] = useState<[number, number, number] | null>(null)
   const [projectedMarkers, setProjectedMarkers] = useState<ProjectedMarker[]>([])
   const [projectedFocus, setProjectedFocus] = useState<ProjectedFocusPoint[]>([])
@@ -214,7 +220,28 @@ export default function Mri3dViewerModal({
   const handlePickPoint = useCallback((hit: PickedWorldPoint) => {
     setFocusWorldPoint(hit.point)
     syncSlicesToWorldPoint(hit.point)
+    if (hit.regionId && typeof hit.clientX === 'number' && typeof hit.clientY === 'number') {
+      setPinned3dRegion({
+        regionId: hit.regionId,
+        x: hit.clientX,
+        y: hit.clientY,
+      })
+    } else {
+      setPinned3dRegion(null)
+    }
   }, [syncSlicesToWorldPoint])
+
+  const handleHover3dRegion = useCallback((info: HoveredRegionInfo | null) => {
+    if (!info) {
+      setHovered3dRegion(null)
+      return
+    }
+    setHovered3dRegion({
+      regionId: info.regionId,
+      x: info.clientX,
+      y: info.clientY,
+    })
+  }, [])
 
   const handleCameraChange = useCallback((info: CameraViewInfo) => {
     const cache = slicePackCacheRef.current
@@ -236,6 +263,23 @@ export default function Mri3dViewerModal({
     engineRef.current?.focusWorldPoint(payload.worldPoint, slicePlaneNormal(payload.series))
   }, [syncSlicesToWorldPoint])
 
+  const engineCallbacksRef = useRef({
+    handleSelectRegion,
+    handleHover3dRegion,
+    handlePickPoint,
+    handleCameraChange,
+  })
+  const initialDarkModeRef = useRef(darkMode)
+  useEffect(() => {
+    engineCallbacksRef.current = {
+      handleSelectRegion,
+      handleHover3dRegion,
+      handlePickPoint,
+      handleCameraChange,
+    }
+    initialDarkModeRef.current = darkMode
+  }, [handleSelectRegion, handleHover3dRegion, handlePickPoint, handleCameraChange, darkMode])
+
   // Initialize / dispose WebGL engine once scene meshes are decoded
   useEffect(() => {
     if (!loadedScene || !canvasRef.current) return
@@ -247,10 +291,11 @@ export default function Mri3dViewerModal({
         traces: loadedScene.bundle?.traces,
         markers: loadedScene.bundle?.markers,
         defaultViews: loadedScene.bundle?.defaultViews,
-        darkMode,
-        onSelectRegion: (regionId) => handleSelectRegion(regionId),
-        onPickPoint: handlePickPoint,
-        onCameraChange: handleCameraChange,
+        darkMode: initialDarkModeRef.current,
+        onSelectRegion: (regionId) => engineCallbacksRef.current.handleSelectRegion(regionId),
+        onHoverRegion: (info) => engineCallbacksRef.current.handleHover3dRegion(info),
+        onPickPoint: (hit) => engineCallbacksRef.current.handlePickPoint(hit),
+        onCameraChange: (info) => engineCallbacksRef.current.handleCameraChange(info),
         onMarkersProjected: setProjectedMarkers,
         onFocusProjected: setProjectedFocus,
       })
@@ -268,7 +313,7 @@ export default function Mri3dViewerModal({
         engineRef.current = null
       }
     }
-  }, [loadedScene, darkMode, handleSelectRegion, handlePickPoint, handleCameraChange])
+  }, [loadedScene])
 
   // Sync interactive controls to engine
   useEffect(() => { engineRef.current?.setAnatomyOpacity(anatomyOpacity) }, [anatomyOpacity])
@@ -491,6 +536,8 @@ export default function Mri3dViewerModal({
             onClick={() => {
               setSelectedRegionId(null)
               setFocusWorldPoint(null)
+              setHovered3dRegion(null)
+              setPinned3dRegion(null)
               engineRef.current?.resetCameras()
             }}
           >
@@ -561,7 +608,47 @@ export default function Mri3dViewerModal({
                     top: `${marker.y}px`,
                     '--pin-color': marker.color,
                   } as React.CSSProperties}
-                  onClick={() => handleSelectRegion(active ? null : marker.regionId)}
+                  onMouseEnter={(event) => {
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    setHovered3dRegion({
+                      regionId: marker.regionId,
+                      x: rect.right,
+                      y: rect.top + rect.height / 2,
+                      fallbackCode: marker.code,
+                      fallbackLabel: marker.label,
+                      fallbackColor: marker.color,
+                    })
+                  }}
+                  onMouseLeave={() => setHovered3dRegion(null)}
+                  onFocus={(event) => {
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    setHovered3dRegion({
+                      regionId: marker.regionId,
+                      x: rect.right,
+                      y: rect.top + rect.height / 2,
+                      fallbackCode: marker.code,
+                      fallbackLabel: marker.label,
+                      fallbackColor: marker.color,
+                    })
+                  }}
+                  onBlur={() => setHovered3dRegion(null)}
+                  onClick={(event) => {
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    if (active && pinned3dRegion?.regionId === marker.regionId) {
+                      handleSelectRegion(null)
+                      setPinned3dRegion(null)
+                    } else {
+                      handleSelectRegion(marker.regionId)
+                      setPinned3dRegion({
+                        regionId: marker.regionId,
+                        x: rect.right,
+                        y: rect.top + rect.height / 2,
+                        fallbackCode: marker.code,
+                        fallbackLabel: marker.label,
+                        fallbackColor: marker.color,
+                      })
+                    }
+                  }}
                 >
                   <span className="mri3d-marker-dot" />
                   <span>{marker.code || marker.label}</span>
@@ -585,6 +672,14 @@ export default function Mri3dViewerModal({
               markers={markers}
               regions={regions}
               selectedRegionId={selectedRegionId}
+              enlargedSeriesId={enlargedSeriesId}
+              onEnlargedSeriesChange={(nextId) => {
+                if (nextId) {
+                  setHovered3dRegion(null)
+                  setPinned3dRegion(null)
+                }
+                setEnlargedSeriesId(nextId)
+              }}
               onSelectSeries={handleSelectSeries}
               onChangeSliceIndex={handleChangeSliceIndex}
               onSelectRegion={(regionId) => handleSelectRegion(regionId)}
@@ -631,9 +726,36 @@ export default function Mri3dViewerModal({
 
         <footer className="mri3d-disclaimer-bar">
           <span>{model.disclaimer || DEFAULT_MRI3D_DISCLAIMER}</span>
-          <span className="mri3d-gesture-hint">左/右键旋转 · 中键拖动 · 滚轮缩放 · 双指捏合/拖动 · 点击模型或片子联动</span>
+          <span className="mri3d-gesture-hint">左/右键旋转 · 中键拖动 · 滚轮缩放 · 悬停或点击重点区域查看解释 · {APP_VERSION_LABEL}</span>
         </footer>
       </section>
+
+      {!enlargedSeriesId && (
+        <RegionExplanationPopover
+          anchor={
+            hovered3dRegion
+              ? (pinned3dRegion && pinned3dRegion.regionId === hovered3dRegion.regionId ? pinned3dRegion : hovered3dRegion)
+              : pinned3dRegion
+          }
+          pinned={Boolean(
+            pinned3dRegion && (!hovered3dRegion || hovered3dRegion.regionId === pinned3dRegion.regionId),
+          )}
+          regions={regions}
+          markers={markers}
+          seriesList={seriesList}
+          onClose={() => setPinned3dRegion(null)}
+          onOpenReferenceSlice={(targetSeriesId, targetSliceIndex) => {
+            setPinned3dRegion(null)
+            setHovered3dRegion(null)
+            handleSelectSeries(targetSeriesId)
+            if (typeof targetSliceIndex === 'number' && targetSliceIndex >= 0) {
+              handleChangeSliceIndex(targetSliceIndex, targetSeriesId)
+            }
+            setEnlargedSeriesId(targetSeriesId)
+          }}
+          referenceActionLabel="放大参考层"
+        />
+      )}
     </div>
   )
 

@@ -39,6 +39,14 @@ export interface PickedWorldPoint {
   point: [number, number, number]
   meshId?: string
   regionId?: string
+  clientX?: number
+  clientY?: number
+}
+
+export interface HoveredRegionInfo {
+  regionId: string
+  clientX: number
+  clientY: number
 }
 
 export interface CameraViewInfo {
@@ -699,7 +707,10 @@ export interface Mri3dEngineOptions {
     byRegion?: Record<string, Mri3dCameraPreset>
   }
   darkMode?: boolean
+  preserveDrawingBuffer?: boolean
+  interactive?: boolean
   onSelectRegion?: (regionId: string | null) => void
+  onHoverRegion?: (info: HoveredRegionInfo | null) => void
   onPickPoint?: (hit: PickedWorldPoint) => void
   onCameraChange?: (info: CameraViewInfo) => void
   onMarkersProjected?: (markers: ProjectedMarker[]) => void
@@ -720,6 +731,7 @@ export class Mri3dWebGLEngine {
   private readonly defaultDetail: OrbitCameraState
   private readonly regionPresets: Record<string, Mri3dCameraPreset>
   private readonly onSelectRegion?: (regionId: string | null) => void
+  private readonly onHoverRegion?: (info: HoveredRegionInfo | null) => void
   private readonly onPickPoint?: (hit: PickedWorldPoint) => void
   private readonly onCameraChange?: (info: CameraViewInfo) => void
   private readonly onMarkersProjected?: (markers: ProjectedMarker[]) => void
@@ -745,6 +757,8 @@ export class Mri3dWebGLEngine {
   private dirty = true
   private disposed = false
   private rafId = 0
+  private readonly hostWindow: Window
+  private resizeObserver: ResizeObserver | null = null
 
   // Pointer + multi-touch interaction state (desktop mouse + tablet pinch/pan/orbit)
   private activePointers = new Map<number, { x: number; y: number }>()
@@ -760,14 +774,17 @@ export class Mri3dWebGLEngine {
   private lastProjectedSignature = ''
   private lastFocusSignature = ''
   private pendingCameraNotify: 'overview' | 'detail' | null = null
+  private lastHoverCheckAt = 0
+  private lastHoveredRegionId: string | null = null
 
   constructor(options: Mri3dEngineOptions) {
     this.canvas = options.canvas
+    this.hostWindow = options.canvas.ownerDocument?.defaultView ?? window
     const ctxOpts: WebGLContextAttributes = {
       antialias: true,
       alpha: false,
       depth: true,
-      preserveDrawingBuffer: false,
+      preserveDrawingBuffer: Boolean(options.preserveDrawingBuffer),
       powerPreference: 'high-performance',
     }
     const gl = (this.canvas.getContext('webgl2', ctxOpts) || this.canvas.getContext('webgl', ctxOpts)) as WebGLRenderingContext | null
@@ -792,6 +809,7 @@ export class Mri3dWebGLEngine {
     this.markers = options.markers ?? []
     this.darkMode = Boolean(options.darkMode)
     this.onSelectRegion = options.onSelectRegion
+    this.onHoverRegion = options.onHoverRegion
     this.onPickPoint = options.onPickPoint
     this.onCameraChange = options.onCameraChange
     this.onMarkersProjected = options.onMarkersProjected
@@ -898,8 +916,10 @@ export class Mri3dWebGLEngine {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.sliceUvBuffer)
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]), gl.STATIC_DRAW)
 
-    this.attachEvents()
-    this.scheduleRender()
+    if (options.interactive !== false) {
+      this.attachEvents()
+      this.scheduleRender()
+    }
   }
 
   setSplitView(enabled: boolean): void {
@@ -1072,7 +1092,8 @@ export class Mri3dWebGLEngine {
   }
 
   resize(): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    if (this.canvas.clientWidth <= 0 || this.canvas.clientHeight <= 0) return
+    const dpr = Math.min(this.hostWindow.devicePixelRatio || 1, 2)
     const width = Math.max(1, Math.floor(this.canvas.clientWidth * dpr))
     const height = Math.max(1, Math.floor(this.canvas.clientHeight * dpr))
     if (this.canvas.width !== width || this.canvas.height !== height) {
@@ -1101,8 +1122,8 @@ export class Mri3dWebGLEngine {
   } {
     const wPx = this.canvas.width
     const hPx = this.canvas.height
-    const wCss = Math.max(1, this.canvas.clientWidth)
-    const hCss = Math.max(1, this.canvas.clientHeight)
+    const wCss = Math.max(1, this.canvas.clientWidth || wPx)
+    const hCss = Math.max(1, this.canvas.clientHeight || hPx)
     if (!this.splitView || wCss < 540) {
       return {
         overviewPx: { x: 0, y: 0, width: wPx, height: hPx },
@@ -1385,6 +1406,48 @@ export class Mri3dWebGLEngine {
     return null
   }
 
+  private pickHighlightRegionAt(clientX: number, clientY: number): string | null {
+    if (!this.showHighlights) return null
+    const rect = this.canvas.getBoundingClientRect()
+    const localX = clientX - rect.left
+    const localY = clientY - rect.top
+    if (localX < 0 || localY < 0 || localX > rect.width || localY > rect.height) return null
+    const layout = this.computeViewportLayout()
+    const inDetail = Boolean(layout.detailCss && localX >= layout.detailCss.x)
+    const cam = inDetail ? this.detailCam : this.overviewCam
+    const vpCss = inDetail && layout.detailCss ? layout.detailCss : layout.overviewCss
+
+    const ndcX = ((localX - vpCss.x) / Math.max(1, vpCss.width)) * 2 - 1
+    const ndcY = 1 - ((localY - vpCss.y) / Math.max(1, vpCss.height)) * 2
+    const aspect = vpCss.width / Math.max(1, vpCss.height)
+    const tanHalfFov = Math.tan(((cam.fovDeg * Math.PI) / 180) / 2)
+
+    const { eye, forward, right, up } = cameraBasis(cam)
+    const rx = forward[0] + right[0] * (ndcX * aspect * tanHalfFov) + up[0] * (ndcY * tanHalfFov)
+    const ry = forward[1] + right[1] * (ndcX * aspect * tanHalfFov) + up[1] * (ndcY * tanHalfFov)
+    const rz = forward[2] + right[2] * (ndcX * aspect * tanHalfFov) + up[2] * (ndcY * tanHalfFov)
+    const rLen = Math.hypot(rx, ry, rz) || 1
+    const rayDir: [number, number, number] = [rx / rLen, ry / rLen, rz / rLen]
+
+    let best: { t: number; regionId: string } | null = null
+    for (const mesh of this.gpuMeshes) {
+      if (!mesh.visible || mesh.layer !== 1 || !mesh.regionId) continue
+      const t = raycastMeshTriangles(eye, rayDir, mesh.positions, mesh.indices, mesh.boundsMin, mesh.boundsMax)
+      if (t !== null && (!best || t < best.t)) {
+        best = { t, regionId: mesh.regionId }
+      }
+    }
+    return best?.regionId ?? null
+  }
+
+  private clearHover(): void {
+    if (this.lastHoveredRegionId !== null) {
+      this.lastHoveredRegionId = null
+      this.canvas.style.cursor = ''
+      this.onHoverRegion?.(null)
+    }
+  }
+
   private panCamera(cam: OrbitCameraState, dxPx: number, dyPx: number): void {
     const { right, up } = cameraBasis(cam)
     const scale = cam.distance * 0.002
@@ -1400,6 +1463,7 @@ export class Mri3dWebGLEngine {
 
   private readonly handlePointerDown = (event: PointerEvent) => {
     if (event.button === 1) event.preventDefault()
+    this.clearHover()
     this.canvas.setPointerCapture?.(event.pointerId)
     this.activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
     const rect = this.canvas.getBoundingClientRect()
@@ -1482,6 +1546,8 @@ export class Mri3dWebGLEngine {
     if (wasSingle && !this.dragMoved && this.dragButton === 0) {
       const hit = this.pickWorldPointAt(event.clientX, event.clientY)
       if (hit) {
+        hit.clientX = event.clientX
+        hit.clientY = event.clientY
         this.focusPoint = [...hit.point]
         this.dirty = true
         this.scheduleRender()
@@ -1491,6 +1557,25 @@ export class Mri3dWebGLEngine {
         }
       }
     }
+  }
+
+  private readonly handleCanvasHoverMove = (event: PointerEvent) => {
+    if (!this.onHoverRegion || event.pointerType !== 'mouse' || this.activePointers.size > 0) return
+    const now = performance.now()
+    if (now - this.lastHoverCheckAt < 50) return
+    this.lastHoverCheckAt = now
+    const regionId = this.pickHighlightRegionAt(event.clientX, event.clientY)
+    if (regionId) {
+      this.lastHoveredRegionId = regionId
+      this.canvas.style.cursor = 'pointer'
+      this.onHoverRegion({ regionId, clientX: event.clientX, clientY: event.clientY })
+    } else if (this.lastHoveredRegionId !== null) {
+      this.clearHover()
+    }
+  }
+
+  private readonly handleCanvasPointerLeave = () => {
+    this.clearHover()
   }
 
   private readonly handleWheel = (event: WheelEvent) => {
@@ -1516,29 +1601,44 @@ export class Mri3dWebGLEngine {
   private attachEvents(): void {
     this.canvas.addEventListener('mousedown', this.handleMouseDown)
     this.canvas.addEventListener('pointerdown', this.handlePointerDown)
-    window.addEventListener('pointermove', this.handlePointerMove)
-    window.addEventListener('pointerup', this.handlePointerUp)
-    window.addEventListener('pointercancel', this.handlePointerUp)
+    this.canvas.addEventListener('pointermove', this.handleCanvasHoverMove)
+    this.canvas.addEventListener('pointerleave', this.handleCanvasPointerLeave)
+    this.hostWindow.addEventListener('pointermove', this.handlePointerMove)
+    this.hostWindow.addEventListener('pointerup', this.handlePointerUp)
+    this.hostWindow.addEventListener('pointercancel', this.handlePointerUp)
     this.canvas.addEventListener('wheel', this.handleWheel, { passive: false })
     this.canvas.addEventListener('contextmenu', this.handleContextMenu)
-    window.addEventListener('resize', this.handleResize)
+    this.hostWindow.addEventListener('resize', this.handleResize)
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.handleResize())
+      this.resizeObserver.observe(this.canvas.parentElement ?? this.canvas)
+    }
   }
 
-  dispose(): void {
+  zoomForThumbnail(factor = 0.84): void {
+    this.overviewCam.distance = Math.max(15, this.overviewCam.distance * factor)
+    this.dirty = true
+  }
+
+  dispose(releaseContext = false): void {
     if (this.disposed) return
     this.disposed = true
     if (this.rafId) {
       cancelAnimationFrame(this.rafId)
       this.rafId = 0
     }
+    this.resizeObserver?.disconnect()
+    this.resizeObserver = null
     this.canvas.removeEventListener('mousedown', this.handleMouseDown)
     this.canvas.removeEventListener('pointerdown', this.handlePointerDown)
-    window.removeEventListener('pointermove', this.handlePointerMove)
-    window.removeEventListener('pointerup', this.handlePointerUp)
-    window.removeEventListener('pointercancel', this.handlePointerUp)
+    this.canvas.removeEventListener('pointermove', this.handleCanvasHoverMove)
+    this.canvas.removeEventListener('pointerleave', this.handleCanvasPointerLeave)
+    this.hostWindow.removeEventListener('pointermove', this.handlePointerMove)
+    this.hostWindow.removeEventListener('pointerup', this.handlePointerUp)
+    this.hostWindow.removeEventListener('pointercancel', this.handlePointerUp)
     this.canvas.removeEventListener('wheel', this.handleWheel)
     this.canvas.removeEventListener('contextmenu', this.handleContextMenu)
-    window.removeEventListener('resize', this.handleResize)
+    this.hostWindow.removeEventListener('resize', this.handleResize)
 
     const { gl } = this
     for (const mesh of this.gpuMeshes) {
@@ -1557,6 +1657,48 @@ export class Mri3dWebGLEngine {
     gl.deleteProgram(this.meshProgram)
     gl.deleteProgram(this.sliceProgram)
     gl.deleteProgram(this.lineProgram)
-    gl.getExtension('WEBGL_lose_context')?.loseContext()
+    // Only call loseContext() on detached one-shot canvases (e.g. offscreen thumbnails);
+    // calling it on a mounted <canvas> permanently poisons that element if re-initialized.
+    if (releaseContext) {
+      gl.getExtension('WEBGL_lose_context')?.loseContext()
+    }
+  }
+}
+
+export function renderMri3dThumbnailDataUrl(options: {
+  meshes: DecodedMri3dMesh[]
+  traces?: Mri3dTraceData[]
+  defaultViews?: {
+    overview?: Mri3dCameraPreset
+    detail?: Mri3dCameraPreset
+    byRegion?: Record<string, Mri3dCameraPreset>
+  }
+  width?: number
+  height?: number
+  anatomyOpacity?: number
+}): string | null {
+  if (typeof document === 'undefined' || options.meshes.length === 0) return null
+  const canvas = document.createElement('canvas')
+  canvas.width = options.width ?? 256
+  canvas.height = options.height ?? 228
+  let engine: Mri3dWebGLEngine | null = null
+  try {
+    engine = new Mri3dWebGLEngine({
+      canvas,
+      meshes: options.meshes,
+      traces: options.traces,
+      defaultViews: options.defaultViews,
+      darkMode: true,
+      preserveDrawingBuffer: true,
+      interactive: false,
+    })
+    engine.setAnatomyOpacity(options.anatomyOpacity ?? 0.65)
+    engine.zoomForThumbnail(0.84)
+    engine.render()
+    return canvas.toDataURL('image/png')
+  } catch {
+    return null
+  } finally {
+    engine?.dispose(true)
   }
 }

@@ -24,7 +24,11 @@ const cacheName = prefix + '${version}';
 const index = new URL('index.html', scope).href;
 const shell = new Set(${JSON.stringify(paths)}.map(path => new URL(path, scope).href));
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll([...shell].map(url => new Request(url, { cache: 'reload' })))));
+  event.waitUntil(
+    caches.open(cacheName)
+      .then(cache => cache.addAll([...shell].map(url => new Request(url, { cache: 'reload' }))))
+      .then(() => self.skipWaiting()),
+  );
 });
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
@@ -39,7 +43,7 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (request.mode === 'navigate' && url.origin === scope.origin && (url.pathname === scope.pathname || url.href === index)) {
-    event.respondWith(fetch(request).catch(async () => (await (await caches.open(cacheName)).match(index)) || Response.error()));
+    event.respondWith(fetch(new Request(request, { cache: 'no-cache' })).catch(async () => (await (await caches.open(cacheName)).match(index)) || Response.error()));
   } else if (shell.has(url.href)) {
     event.respondWith(caches.open(cacheName).then(async cache => (await cache.match(request)) || fetch(request)));
   } else if (url.origin === scope.origin && ['assets/', 'ohif/'].some(dir => url.pathname.startsWith(scope.pathname + dir))) {

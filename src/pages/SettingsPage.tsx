@@ -1,4 +1,4 @@
-import { Archive, Check, CheckCircle2, ChevronRight, Download, Eye, EyeOff, Globe2, KeyRound, Moon, ScanText, ShieldCheck, Sun, Upload } from 'lucide-react'
+import { Archive, Check, CheckCircle2, ChevronRight, Download, Eye, EyeOff, Globe2, Info, KeyRound, Moon, RefreshCw, ScanText, ShieldCheck, Sun, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { ChoicePicker } from '../components/ChoicePicker'
 import { CloudSyncPanel } from '../components/CloudSyncPanel'
@@ -15,6 +15,7 @@ import { isTauriPlatform, tauriInvoke } from '../platform/tauriBridge'
 import { Capacitor } from '@capacitor/core'
 import { LocaleFields } from '../components/LocaleSetup'
 import { localeText, regionLabel } from '../services/localization'
+import { APP_VERSION_LABEL } from '../version'
 
 export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManagedGlobally?: boolean }) {
   const { preferences, savePreferences, events, chemotherapyTemplates, records, mriModels = [], pins, reimbursementPlans, restoreBackup } = useApp()
@@ -302,6 +303,32 @@ export function SettingsPage({ lanSyncManagedGlobally = false }: { lanSyncManage
         <span className="settings-direct-copy"><strong>深色模式</strong><small>{form.darkMode ? '已开启' : '未开启'}</small></span>
         <input type="checkbox" className="switch-input" aria-label="深色模式" checked={form.darkMode} onChange={async (e) => { const next = { ...form, darkMode: e.target.checked }; setForm(next); await savePreferences(next) }} />
       </label>
+      <div className="card settings-direct-row">
+        <span className="settings-icon" aria-hidden="true"><Info /></span>
+        <span className="settings-direct-copy"><strong>当前版本</strong><small className="tabular-nums">{APP_VERSION_LABEL}</small></span>
+        {import.meta.env.VITE_CAREJOURNAL_BROWSER === '1' && (
+          <button
+            type="button"
+            className="button secondary small"
+            onClick={async () => {
+              try {
+                if ('caches' in window) {
+                  const keys = await caches.keys()
+                  await Promise.all(keys.filter((k) => k.startsWith('carejournal-shell:')).map((k) => caches.delete(k)))
+                }
+                if ('serviceWorker' in navigator) {
+                  const regs = await navigator.serviceWorker.getRegistrations()
+                  await Promise.all(regs.map((r) => r.update().catch(() => undefined)))
+                }
+              } finally {
+                window.location.reload()
+              }
+            }}
+          >
+            <RefreshCw aria-hidden="true" /> 刷新版本
+          </button>
+        )}
+      </div>
     </div>
     {isParsingBackup && (
       <div className="modal-backdrop backup-import-progress" role="presentation">

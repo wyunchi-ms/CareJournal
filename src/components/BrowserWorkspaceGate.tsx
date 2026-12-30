@@ -9,6 +9,7 @@ import {
   type BrowserCloudProfile,
 } from '../services/browserCloudProfile'
 import { clearRememberedBrowserLogin, readRememberedBrowserProfile, saveRememberedBrowserLogin } from '../services/rememberedBrowserLogin'
+import { APP_VERSION_LABEL } from '../version'
 
 export function BrowserWorkspaceGate({ children }: { children: ReactNode }) {
   const [profiles] = useState(browserProfiles)
@@ -65,7 +66,7 @@ export function BrowserWorkspaceGate({ children }: { children: ReactNode }) {
 
   return <main className="browser-entry">
     <div className="browser-entry-intro">
-      <div className="brand"><span className="brand-mark"><Activity aria-hidden="true" /></span><span><strong>病程记</strong><small>CareJournal</small></span></div>
+      <div className="brand"><span className="brand-mark"><Activity aria-hidden="true" /></span><span><strong>病程记</strong><small>CareJournal · {APP_VERSION_LABEL}</small></span></div>
       <h1>打开你的病程档案</h1>
       <p>连接个人服务器，在浏览器中查看和同步病程记录。</p>
       <p className="browser-entry-privacy"><Database aria-hidden="true" /><span>数据按账号隔离缓存，请勿在公用电脑记住登录。</span></p>
