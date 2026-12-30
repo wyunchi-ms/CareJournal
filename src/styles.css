@@ -1220,10 +1220,13 @@ legend { margin-bottom: 8px; color: var(--muted); font-size: .78rem; font-weight
 .connection-status, .backup-message { display: flex; align-items: center; gap: 8px; margin: 14px 0 0; font-size: .85rem; }
 .connection-status.success { color: var(--success); }
 .connection-status.failed { color: var(--danger); }
-.cloud-sync-card .callout > span { min-width: 0; display: grid; gap: 3px; }
+.cloud-sync-card .callout.cloud-sync-summary-callout { display: grid; gap: 10px; }
+.cloud-sync-summary-top { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
+.cloud-sync-card .callout > span, .cloud-sync-card .cloud-sync-summary-top > span { min-width: 0; display: grid; gap: 3px; }
 .cloud-sync-card .callout strong { font-size: .86rem; }
 .cloud-sync-card .callout small { color: var(--muted); font-size: .76rem; line-height: 1.5; }
 .cloud-sync-progress { display: grid; gap: 8px; margin: 14px 0 0; padding: 11px 13px; border: 1px solid var(--border); border-radius: 12px; background: color-mix(in srgb, var(--primary-soft) 24%, var(--surface)); font-size: .85rem; }
+.cloud-sync-progress.embedded { margin: 0; padding: 10px 0 0; border: 0; border-top: 1px solid color-mix(in srgb, var(--primary) 18%, transparent); border-radius: 0; background: transparent; }
 .cloud-sync-progress.compact { margin: 0 0 12px; padding: 10px 14px; border-radius: 14px; }
 .cloud-sync-progress-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .cloud-sync-progress-copy { min-width: 0; }
