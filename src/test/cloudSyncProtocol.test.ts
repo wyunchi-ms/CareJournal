@@ -19,6 +19,13 @@ afterEach(async () => {
   }
 })
 
+function binaryResponse(bytes: Uint8Array<ArrayBuffer>, mimeType: string) {
+  const response = new Response(bytes, { headers: { 'content-type': mimeType } })
+  // Node's Response returns a Blob from a different realm than jsdom's FileReader.
+  vi.spyOn(response, 'blob').mockResolvedValue(new Blob([bytes], { type: mimeType }))
+  return response
+}
+
 describe('cloud sync protocol upgrades', () => {
   it('uses snapshot bootstrap, inline compact pull, status probe, generic PUT batch upload dedup, and push pull-skip', async () => {
     vi.stubGlobal('crypto', webcrypto)
@@ -235,13 +242,13 @@ describe('cloud sync protocol upgrades', () => {
         return Response.json({ url: `/api/v1/blobs/raw/${'a'.repeat(64)}`, auth: 'bearer' })
       }
       if (parsed.pathname === `/api/v1/blobs/raw/${'a'.repeat(64)}` && method === 'GET') {
-        return new Response(Uint8Array.of(9, 8, 7), { status: 200, headers: { 'content-type': 'image/jpeg' } })
+        return binaryResponse(Uint8Array.of(9, 8, 7), 'image/jpeg')
       }
       if (parsed.pathname === `/api/v1/blobs/${encodeURIComponent(assetB.id)}`) {
         return Response.json({ url: 'https://thirdparty.example/files/b', auth: 'bearer' })
       }
       if (parsed.hostname === 'thirdparty.example') {
-        return new Response(Uint8Array.of(4, 5, 6), { status: 200, headers: { 'content-type': 'application/dicom' } })
+        return binaryResponse(Uint8Array.of(4, 5, 6), 'application/dicom')
       }
       throw new Error(`Unexpected request: ${method} ${url}`)
     })

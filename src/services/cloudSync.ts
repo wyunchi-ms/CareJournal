@@ -227,6 +227,9 @@ function resolveTransferUrl(endpoint: string, rawUrl: string) {
   if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') {
     throw new Error('云端返回的文件地址协议不受支持')
   }
+  if (isHarmonyPlatform() && resolved.protocol === 'http:' && resolved.origin !== new URL(endpoint).origin) {
+    throw new Error('鸿蒙云同步仅允许从已配置的服务器通过 HTTP 传输文件')
+  }
   return resolved.toString()
 }
 

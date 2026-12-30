@@ -9,9 +9,9 @@ interface CloudResponse {
 export async function cloudRequest(
   method: string, url: string, headers: string, bodyBase64: string, readTimeout: number
 ): Promise<string> {
-  const secure = /^https:\/\/[^/?#]+(?:[/?#]|$)/i.test(url);
-  const local = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(url);
-  if (!secure && !local) throw new Error('云端请求需要 HTTPS');
+  if (!/^https?:\/\/[^/?#]+(?:[/?#]|$)/i.test(url)) {
+    throw new Error('云端请求地址必须使用 HTTP 或 HTTPS');
+  }
   let requestMethod: http.RequestMethod;
   switch (method.toUpperCase()) {
     case 'GET': requestMethod = http.RequestMethod.GET; break;
