@@ -8,9 +8,12 @@ import { interceptOhifAsset } from '../services/OhifAssets';
 struct Index {
   @State private splashVisible: boolean = true;
   @State private splashOpacity: number = 1;
+  @State private iconProgress: number = 0;
+  @State private sloganProgress: number = 0;
   private controller: webview.WebviewController = new webview.WebviewController();
-  private splashStartedAt: number = Date.now();
-  private splashDismissScheduled: boolean = false;
+  private splashIntroTimer: number = -1;
+  private splashIntroFinished: boolean = false;
+  private appReady: boolean = false;
   private abilityContext: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
   private bridge: CareJournalBridge = new CareJournalBridge(this.abilityContext);
 
@@ -46,6 +49,7 @@ struct Index {
   ];
 
   aboutToDisappear(): void {
+    clearTimeout(this.splashIntroTimer);
     this.bridge.shutdown().catch(() => undefined);
     this.controller.runJavaScript(
       `window.dispatchEvent(new CustomEvent('carejournal:harmony',{detail:{type:'background'}}))`
@@ -60,18 +64,37 @@ struct Index {
     return true;
   }
 
-  private dismissSplash(): void {
-    if (this.splashDismissScheduled) {
+  private animateSplashIntro(): void {
+    const ui = this.getUIContext();
+    ui.animateTo({ duration: 420, curve: Curve.EaseOut }, () => {
+      this.iconProgress = 1;
+    });
+    ui.animateTo({
+      duration: 400,
+      delay: 140,
+      curve: Curve.EaseOut,
+      onFinish: () => {
+        this.splashIntroFinished = true;
+        this.dismissSplashIfReady();
+      }
+    }, () => {
+      this.sloganProgress = 1;
+    });
+  }
+
+  private dismissSplashIfReady(): void {
+    if (!this.appReady || !this.splashIntroFinished || this.splashOpacity === 0) {
       return;
     }
-    this.splashDismissScheduled = true;
-    const remaining = Math.max(0, 2000 - (Date.now() - this.splashStartedAt));
-    setTimeout(() => {
-      this.splashOpacity = 0;
-      setTimeout(() => {
+    this.getUIContext().animateTo({
+      duration: 200,
+      curve: Curve.EaseOut,
+      onFinish: () => {
         this.splashVisible = false;
-      }, 240);
-    }, remaining);
+      }
+    }, () => {
+      this.splashOpacity = 0;
+    });
   }
 
   build() {
@@ -111,7 +134,10 @@ struct Index {
             controller: this.controller
           })
           .onControllerAttached(() => {
-            this.bridge.setAppReadySink(() => this.dismissSplash());
+            this.bridge.setAppReadySink(() => {
+              this.appReady = true;
+              this.dismissSplashIfReady();
+            });
             this.bridge.setEventSink((detail: object) => {
               const serialized = JSON.stringify(detail)
                 .replaceAll('\\', '\\\\')
@@ -142,6 +168,8 @@ struct Index {
             .width(88)
             .height(88)
             .borderRadius(24)
+            .opacity(this.iconProgress)
+            .scale({ x: 0.9 + 0.1 * this.iconProgress, y: 0.9 + 0.1 * this.iconProgress })
           Text('放化疗只是一时\n愿康复如期而至')
             .margin({ top: 24 })
             .width('100%')
@@ -151,6 +179,8 @@ struct Index {
             .letterSpacing(1)
             .textAlign(TextAlign.Center)
             .maxLines(2)
+            .opacity(this.sloganProgress)
+            .translate({ y: 8 * (1 - this.sloganProgress) })
         }
         .width('100%')
         .height('100%')
@@ -158,7 +188,10 @@ struct Index {
         .justifyContent(FlexAlign.Center)
         .backgroundColor('#F7F1E8')
         .opacity(this.splashOpacity)
-        .animation({ duration: 240, curve: Curve.EaseOut })
+        .hitTestBehavior(HitTestMode.Block)
+        .onAppear(() => {
+          this.splashIntroTimer = setTimeout(() => this.animateSplashIntro(), 0);
+        })
       }
     }
     .width('100%')

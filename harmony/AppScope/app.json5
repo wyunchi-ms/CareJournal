@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.carejournal.app",
     "vendor": "CareJournal",
-    "versionCode": 280000,
-    "versionName": "0.28.0",
+    "versionCode": 290001,
+    "versionName": "0.29.1",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

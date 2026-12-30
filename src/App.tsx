@@ -92,7 +92,7 @@ function OcrBackgroundStatus() {
   )
 }
 
-export default function App({ lanSyncPanel }: { lanSyncPanel?: ReactNode }) {
+export default function App({ lanSyncPanel, onStartupReady }: { lanSyncPanel?: ReactNode; onStartupReady?: () => void }) {
   const { ready, storageError, preferences, savePreferences } = useApp()
   const location = useLocation()
   const navigate = useNavigate()
@@ -105,6 +105,7 @@ export default function App({ lanSyncPanel }: { lanSyncPanel?: ReactNode }) {
 
   useEffect(() => {
     if (!ready && !storageError) return
+    onStartupReady?.()
     if (isHarmonyPlatform()) {
       void getHarmonyBridge().appReady()
       return
@@ -112,7 +113,7 @@ export default function App({ lanSyncPanel }: { lanSyncPanel?: ReactNode }) {
     if (Capacitor.isNativePlatform()) {
       void NativeStartup.ready().catch((error) => console.warn('Unable to dismiss native startup screen', error))
     }
-  }, [ready, storageError])
+  }, [ready, storageError, onStartupReady])
 
   useEffect(() => {
     document.documentElement.lang = preferences.locale.language

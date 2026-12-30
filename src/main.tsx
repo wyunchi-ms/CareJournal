@@ -8,15 +8,15 @@ import { LanSyncPanel } from './components/LanSyncPanel'
 import { BrowserWorkspaceGate } from './components/BrowserWorkspaceGate'
 
 const browserBuild = import.meta.env.VITE_CAREJOURNAL_BROWSER === '1'
-const app = <HashRouter>
+const renderApp = (onStartupReady?: () => void) => <HashRouter>
   <AppProvider>
-    <App lanSyncPanel={browserBuild ? undefined : <LanSyncPanel />} />
+    <App lanSyncPanel={browserBuild ? undefined : <LanSyncPanel />} onStartupReady={onStartupReady} />
   </AppProvider>
 </HashRouter>
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {browserBuild ? <BrowserWorkspaceGate>{app}</BrowserWorkspaceGate> : app}
+    {browserBuild ? <BrowserWorkspaceGate>{renderApp}</BrowserWorkspaceGate> : renderApp()}
   </StrictMode>,
 )
 

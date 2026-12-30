@@ -1,26 +1,25 @@
 package com.carejournal.app;
 
 import android.os.Bundle;
-import android.os.SystemClock;
 import android.graphics.Color;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 
+import androidx.core.view.OneShotPreDrawListener;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
-    private static final long MIN_STARTUP_DURATION_MS = 2000;
     private View startupOverlay;
     private boolean startupReady;
-    private boolean startupDismissScheduled;
-    private long startupShownAt;
+    private boolean startupIntroFinished;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -48,7 +47,6 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void showStartupOverlay() {
-        startupShownAt = SystemClock.uptimeMillis();
         ViewGroup content = findViewById(android.R.id.content);
         FrameLayout overlay = new FrameLayout(this);
         overlay.setBackgroundColor(Color.rgb(247, 240, 232));
@@ -62,12 +60,17 @@ public class MainActivity extends BridgeActivity {
 
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.mipmap.ic_launcher);
+        icon.setAlpha(0f);
+        icon.setScaleX(0.9f);
+        icon.setScaleY(0.9f);
         message.addView(icon, new LinearLayout.LayoutParams(dp(92), dp(92)));
 
         ImageView slogan = new ImageView(this);
         slogan.setImageResource(R.drawable.splash_branding);
         slogan.setContentDescription("放化疗只是一时，愿康复如期而至。");
         slogan.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        slogan.setAlpha(0f);
+        slogan.setTranslationY(dp(8));
         LinearLayout.LayoutParams sloganParams = new LinearLayout.LayoutParams(
             dp(300),
             dp(108)
@@ -86,28 +89,41 @@ public class MainActivity extends BridgeActivity {
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
         startupOverlay = overlay;
-        if (startupReady) dismissStartupOverlay();
+        OneShotPreDrawListener.add(overlay, () -> {
+            DecelerateInterpolator easing = new DecelerateInterpolator();
+            icon.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(420)
+                .setInterpolator(easing)
+                .start();
+            slogan.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setStartDelay(140)
+                .setDuration(400)
+                .setInterpolator(easing)
+                .withEndAction(() -> {
+                    startupIntroFinished = true;
+                    finishStartupIfReady();
+                })
+                .start();
+        });
     }
 
     public void dismissStartupOverlay() {
         startupReady = true;
+        finishStartupIfReady();
+    }
+
+    private void finishStartupIfReady() {
         View overlay = startupOverlay;
-        if (overlay == null) return;
-        long remaining = MIN_STARTUP_DURATION_MS - (SystemClock.uptimeMillis() - startupShownAt);
-        if (remaining > 0) {
-            if (!startupDismissScheduled) {
-                startupDismissScheduled = true;
-                overlay.postDelayed(() -> {
-                    startupDismissScheduled = false;
-                    dismissStartupOverlay();
-                }, remaining);
-            }
-            return;
-        }
+        if (overlay == null || !startupReady || !startupIntroFinished) return;
         startupOverlay = null;
         overlay.animate()
             .alpha(0f)
-            .setDuration(260)
+            .setDuration(200)
             .withEndAction(() -> {
                 if (overlay.getParent() instanceof ViewGroup) {
                     ((ViewGroup) overlay.getParent()).removeView(overlay);
